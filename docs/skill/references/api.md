@@ -1,6 +1,7 @@
 # workflow-studio API 参考
 
-> **读这份文件的时机**：已经确定要调接口（打开项目、读插件、读写文件、校验、执行、重启、调试），需要一个字段一个字段地照抄请求与判断响应时。
+> **定位**：本文是底层 HTTP 参考，日常操作一律用本包 `scripts/` 里的命令；只有脚本没覆盖的路由（目前 `/api/debug/start`、`/api/debug/stop`、launcher 的 `/api/fs/dirs`）才需要看这里手写请求。
+> **读这份文件的时机**：需要某个接口的字段级细节、状态码、底层协议，或排查脚本报错对应的 HTTP 行为时。
 
 本文所有请求都真起服务跑过，响应为准。**端口、pid、耗时、token、session 每次运行都不同**，文中已换成中性示例值（`D:\work\demo`、`51234`、`4321`）；字段名、层级、类型与真实响应一致。`engine` / 插件版本号随发版变化。
 
@@ -34,7 +35,7 @@ POST 若带 `Origin`，必须与 Host 同源（`http://127.0.0.1:<端口>` 或 `
 - 上限：项目服务 16 MiB，launcher 1 MiB；超过是 `413`。
 - 不检查 `Content-Type`，但建议 `application/json`。
 - 项目内路径一律**正斜杠相对路径**（`data/x.csv`），禁止绝对路径、盘符、`..`；写入要求父目录已存在。
-- Windows 的 `cmd` 里 `curl` **不认单引号**：`-d '{...}'` 会把单引号原样送进 body，得到上面的 `请求体不是合法 JSON`。改用双引号并转义内层引号，或直接跑 `examples/client.py`（推荐）。
+- Windows 的 `cmd` 里 `curl` **不认单引号**：`-d '{...}'` 会把单引号原样送进 body，得到上面的 `请求体不是合法 JSON`。日常操作不要手写 curl，直接用 `scripts/` 里的命令。
 
 ### 0.4 两种失败，别混
 
@@ -44,7 +45,7 @@ POST 若带 `Origin`，必须与 Host 同源（`http://127.0.0.1:<端口>` 或 `
 {"ok": false, "errors": ["缺少 path 查询参数"]}
 ```
 
-**业务层失败**（`HTTP 200` + `ok:false`）：请求合法，但校验不通过、执行失败、路径越界、项目未运行。
+**业务层失败**（`HTTP 200` + `ok:false`）：请求合法，但校验不通过、执行失败、路径越界、restart 时端口被占。
 
 ```json
 {"ok": false, "errors": ["不是目录：nope"]}
@@ -54,18 +55,20 @@ POST 若带 `Origin`，必须与 Host 同源（`http://127.0.0.1:<端口>` 或 `
 
 **例外——未实现的方法**：`PUT /api/file` 这类请求由传输层直接回 **501 + HTML**（`<html>…Unsupported method ('PUT')…`），不是上面的 JSON 信封。所以：先按状态码判断，**不要对非 200 响应无条件 `json.loads`**。
 
+**路径脱敏**：`/api/run` 与 `/api/validate` 的 `errors` 与 `nodes[].error`（包括插件异常原文与配置值回显）按顺序做替换：① 已知前缀 → 占位符（项目根 `<project>`、仓库根 `<studio>`、Python 前缀 `<python>`、用户主目录 `<home>`，大小写不敏感、正反斜杠、前缀后允许句点，保留相对部分）；② 字面量 `~` 后接 `/` 或 `\` → `<home>`（后面的相对路径保留）；③ 引号内的盘符路径整段 → `<path>`（允许空格）；④ 裸盘符路径到第一个空格前，空格后的段带分隔符才继续；⑤ 反斜杠 UNC → `<path>`；⑥ 正斜杠 UNC（`//server/share/...`）→ `<path>`，`http://` / `file://` 的 scheme 不动；⑦ repr 的连续两个以上反斜杠收成一个。路径后的中文与标点保留，不吞诊断信息。这些文案可以直接转给用户；自己举例也用占位符，不要写真实绝对路径。
+
 ### 0.5 同步/异步与副作用
 
 | 接口 | 同步 | 副作用 |
 |---|---|---|
 | 全部 GET | 同步 | 无 |
-| `POST /api/validate` | 同步、纯函数 | 无 |
-| `POST /api/run` | **同步阻塞**到全部节点执行完 | 执行节点（可能写文件、写模型），临时改环境变量后恢复 |
+| `POST /api/validate` | 同步；子进程校验 | 无 |
+| `POST /api/run` | **同步阻塞**到全部节点执行完 | 在运行子进程里执行节点（可能写文件、写模型），环境变量改动随子进程结束消失 |
 | `POST /api/file` 等 | 同步 | 落盘 |
 | `POST /api/debug/start` | 同步等子进程就绪（最长 10 秒） | 起调试子进程 |
 | `POST /api/projects/restart` | 同步等新子进程就绪 | 杀掉旧进程、起新进程 |
 
-`/api/run` **没有取消接口、没有进度推送**；长任务期间它独占执行锁（同一服务上第二个 `/api/run` 排队），其他接口照常响应。
+`/api/run` **没有取消接口、没有进度推送**；同一项目内串行（第二个 `/api/run` 排队），执行在独立子进程里进行，期间其他接口照常响应，子进程崩溃不影响项目服务。
 
 ---
 
@@ -97,6 +100,7 @@ GET http://127.0.0.1:8765/api/projects
   "errors": [],
   "projects": [
     {
+      "id": "AbCdEf",
       "root": "D:\\work\\demo",
       "name": "demo",
       "port": 51234,
@@ -108,6 +112,10 @@ GET http://127.0.0.1:8765/api/projects
 ```
 
 `projects` 里只会有启动成功、还在跑的项目；已退出的会被自动清理。
+
+- `id` 是 **6 位大小写字母**，只在当前已打开集合内唯一，**区分大小写**；同目录重复打开复用同一个 id，close 后重开是新 id。
+- close / restart 都用 `{"id": ...}` 寻址；**不是** `root`。给旧形状 `{"root": ...}` 会得到 `400 {"ok":false,"errors":["请求体缺少 id 字符串"]}`。
+- `root` / `pid` 只给宿主/前端排障用；`scripts/` 的命令不输出它们。
 
 ### POST /api/projects
 
@@ -125,6 +133,7 @@ Content-Type: application/json
   "ok": true,
   "errors": [],
   "project": {
+    "id": "AbCdEf",
     "root": "D:\\work\\demo",
     "name": "demo",
     "port": 51234,
@@ -134,7 +143,8 @@ Content-Type: application/json
 }
 ```
 
-- **幂等**：同一目录再次打开返回同一个 `port` / `pid`，不会起第二个进程。
+- 这是**宿主/前端**用来打开项目的入口；智能体不调用它（项目由宿主打开，脚本用 `project.py list` 拿 ID）。
+- **幂等**：同一目录再次打开返回同一个 `id` / `port` / `pid`，不会起第二个进程。
 - **已知限制**：没有创建项目根目录的接口，`path` 必须指向**已存在**的目录；不存在的路径立刻 `400`。
 - 目录不存在：`400` + `{"ok":false,"errors":["目录不存在或不是目录：D:\\nope"]}`。拿到这条不要自己造目录：把原文给用户，请他提供或创建一个已存在的目录（项目内子目录仍用 `POST /api/mkdir`）。
 - 子进程起不来：`200` + `ok:false`，`errors` 第一条是原因，后面附子进程日志尾部。
@@ -142,6 +152,8 @@ Content-Type: application/json
 ### GET /api/fs/dirs
 
 浏览服务端目录，只回子目录（不含文件）。项目外也能用，`path` 可空。
+
+> **宿主/前端专用**：这是给宿主选择目录用的接口；智能体**不要调用**，也不要拿它去找项目根或打开项目。
 
 ```http
 GET http://127.0.0.1:8765/api/fs/dirs
@@ -177,42 +189,42 @@ GET http://127.0.0.1:8765/api/fs/dirs
 
 ### POST /api/projects/close
 
-关闭项目子进程。
+关闭项目子进程。这是宿主/前端行为，智能体日常不调用（脚本不提供 close）。
 
 ```http
 POST http://127.0.0.1:8765/api/projects/close
 Content-Type: application/json
 
-{"root": "D:\\work\\demo"}
+{"id": "AbCdEf"}
 ```
 
 ```json
 {"ok": true, "errors": []}
 ```
 
-传的是**项目根**，不是 `url`。未运行：`200` + `{"ok":false,"errors":["项目未运行：D:\\work\\demo"]}`。
+传的是**项目 ID**（`GET /api/projects` 的 `id`，区分大小写），不是 `root` / `url`。未知 id：`400` + `{"ok":false,"errors":["没有 id 为 ZZZZZZ 的项目"]}`；缺 id（例如还传旧的 `{"root": …}`）：`400` + `{"ok":false,"errors":["请求体缺少 id 字符串"]}`。
 
 ### POST /api/projects/restart
 
-重启项目进程：同一个端口、新的 pid。**插件目录改动后必须走这里**（见 `SKILL.md` 五步闭环第 5 步）。
+重启项目进程：同一个端口、同一个项目 id、新的 pid。**插件代码改动本身不需要重启**（`/api/run`、`/api/validate` 每次起子进程都会重扫）；要看新插件的 schema、让 `/api/plugins` / `/api/project` 的 `skipped` 与计数快照更新，才走这里（脚本：`project.py restart --project ID`，见 `SKILL.md` 插件小节）。
 
 ```http
 POST http://127.0.0.1:8765/api/projects/restart
 Content-Type: application/json
 
-{"root": "D:\\work\\demo"}
+{"id": "AbCdEf"}
 ```
 
 ```json
 {
   "ok": true,
   "errors": [],
-  "project": {"root": "D:\\work\\demo", "name": "demo", "port": 51234, "pid": 4302, "url": "http://127.0.0.1:51234"}
+  "project": {"id": "AbCdEf", "root": "D:\\work\\demo", "name": "demo", "port": 51234, "pid": 4302, "url": "http://127.0.0.1:51234"}
 }
 ```
 
 - 端口保持不变，`pid` 变化；旧进程先停再起。
-- 未运行：`200` + `{"ok":false,"errors":["项目未运行：…"],"project":null}`。
+- 未知 id：`400` + `{"ok":false,"errors":["没有 id 为 ZZZZZZ 的项目"]}`；缺 id：`400` + `{"ok":false,"errors":["请求体缺少 id 字符串"]}`。
 - 端口被别的进程抢走：`200` + `{"ok":false,"errors":["端口被占用，重启失败"],"project":null}`。
 
 ---
@@ -230,7 +242,7 @@ GET http://127.0.0.1:51234/api/health
 ```
 
 ```json
-{"ok": true, "engine": "0.8.0", "plugins": 6, "components": 27}
+{"ok": true, "engine": "0.8.1", "plugins": 6, "components": 27}
 ```
 
 ### GET /api/plugins
@@ -327,7 +339,12 @@ GET http://127.0.0.1:51234/api/project
 }
 ```
 
+**项目级插件**：全局 `plugins/` 与项目根下 `plugins/` 在项目服务**启动时**一起加载，合并进同一个 registry（`/api/plugins` 里并列出现）——`/api/plugins`、`/api/project` 与 `skipped` 反映的都是这份**启动快照**。`/api/run`、`/api/validate` 每次起子进程都从磁盘重扫插件根：改已有插件代码、新建项目 `plugins/<name>/`，下一次校验/执行就生效，**不需要 restart**；要让 `GET /api/plugins`、`GET /api/project` 的 schema / `skipped` / 计数更新，仍需 `POST /api/projects/restart`。项目插件是项目内文件，装/改/删/改名只能用 `POST /api/mkdir` + `POST /api/file` / `POST /api/rename` / `POST /api/delete` 写，**不要**用本地文件工具或自己写脚本直接操作磁盘；全局 `plugins/` 智能体不要动。
+
 - `plugins.global`：来自引擎自带 `plugins/`；`plugins.project`：来自本项目根下 `plugins/`。插件是这两个根下的**子目录**（目录名 == 插件名），zip 不是加载格式。
+- 内置 `std` 不是目录里的插件，**不计入这两个数**：`health.plugins = global + project + 1`（例如 `5 + 0 + 1 = 6`）。
+- 加载失败只进下面的 `skipped`，`health` 不归零；同名冲突或 schema 不合法才是硬错误：`/api/project` 回 `ok:false`、`health.plugins` 归零，文件接口照常可用；这种启动就失败的状态下 `validate` / `run` 会直接返回加载错误，删掉/改名冲突目录后必须 restart 恢复。
+- 插件目录结构、最小可跑骨架、安装路径（项目插件用 `POST /api/mkdir` + `POST /api/file` 写进来，下一次 `run` / `validate` 即加载；禁止本地文件工具；全局插件只能由用户/宿主装，智能体不要动）见 `references/plugins.md`。
 - `skipped`：被跳过的条目，形状 `[{"file": "...", "path": "...", "reason": "...", "source": "global"|"project"}]`。只表示**没有 `components.py` 的子目录**，或宽容模式下加载失败的插件；根下的 `*.zip` 等**文件**直接忽略，不会出现在这里。跳过不算错误，`ok` 仍为 `true`。
 - 插件加载失败时 `ok:false` 且 `errors` 非空（此时健康接口的 `plugins` 为 0）。
 
@@ -430,6 +447,7 @@ Content-Type: application/json
 - 父目录不存在：`200` + `{"ok":false,"errors":["父目录不存在：flows"]}`（先 `POST /api/mkdir`）。
 - 路径含 `..` 或绝对路径：`200` + `{"ok":false,"errors":["路径不能包含 ..：'../x.txt'"]}`。
 - 请求体缺 `text` 字符串：`400 {"ok":false,"errors":["请求体缺少 text 字符串"]}`。
+- 写文件不等于校验：示例里 `nodes` 为空也能写进去，但 `/api/validate` 会回 `nodes 必须是非空数组`——校验/执行前至少放一个节点。
 
 ### POST /api/mkdir
 
@@ -515,7 +533,9 @@ Content-Type: application/json
 
 - `warnings` 不影响 `ok`（孤立节点只是提示）。
 - 校验器**一次报全部错误**，不是遇到第一个就停。
+- 只接受 `workflow` 对象，**没有「校验文件」模式**；要校验已写入的 `.flow`：`GET /api/file` 读 `text` → `json.loads` → 放进 `workflow` 再提交。
 - 缺 `workflow` 对象：`400 {"ok":false,"errors":["请求体缺少 workflow 对象"]}`。
+- 响应固定四字段（`ok` / `errors` / `warnings` / `order`），**没有** `resources`。
 
 ### POST /api/run
 
@@ -551,7 +571,8 @@ Content-Type: application/json
       "outputs": {"table": "DataFrame 2 行 × 1 列 ['a']\n   a\n0  1\n1  3"},
       "error": null
     }
-  ]
+  ],
+  "resources": {"pid": 45123, "cpu_ms": 1284, "peak_rss_mb": 415.2}
 }
 ```
 
@@ -571,7 +592,8 @@ Content-Type: application/json
       "outputs": {},
       "error": "节点 load（fileio.LoadCSV）执行失败：[Errno 2] No such file or directory: 'missing.csv'"
     }
-  ]
+  ],
+  "resources": {"pid": 45123, "cpu_ms": 50, "peak_rss_mb": 402.7}
 }
 ```
 
@@ -583,14 +605,18 @@ Content-Type: application/json
   "errors": ["nodes 必须是非空数组"],
   "warnings": [],
   "order": [],
-  "nodes": []
+  "nodes": [],
+  "resources": {"pid": 45123, "cpu_ms": 38, "peak_rss_mb": 388.4}
 }
 ```
 
 - `outputs` 是**预览字符串**，不是原始对象；要看完整内容让节点把结果写文件（`SaveCSV`）再用 `GET /api/file` 读。
 - `ms` 每个节点耗时，随机器变化。
-- 工作流 `env` 会临时写进进程环境变量，执行完恢复；相对路径按**项目根**解析。
-- 执行期间占执行锁；没有取消接口。
+- 工作流 `env` 在运行子进程内临时生效，随子进程结束消失；相对路径按**项目根**解析。
+- 同一项目串行；执行在子进程里，子进程崩溃时 `ok:false`、`errors` 带退出码与 stderr 尾部、项目服务存活。stderr 尾部已脱敏（规则见 §0.4「路径脱敏」）。
+- 起子进程失败（解释器路径不对、项目目录已删等）同样是 `200` + `ok:false`：`errors` 形如「子进程启动失败：[Errno 2] 系统找不到指定的文件。（python.exe）」，`nodes` 为 `[]`、`resources` 为 `null`，不会回 500。
+- 所有 `/api/run` 响应都带 `resources` 键（值可为 `null`）；`resources` 是本次运行子进程的用量：`pid`、`cpu_ms`（user+kernel 毫秒，整数）、`peak_rss_mb`（峰值工作集 MB）。取不到时为 `null`；契约校验器会拒绝缺失该键的响应。**智能体一般不需要**，看 `nodes` 就够。
+- 同样只接受 `workflow` 对象（不是文件路径）；要跑已保存的 flow，先把文件读成对象再提交。
 
 ### POST /api/debug/start
 
@@ -652,7 +678,7 @@ POST http://127.0.0.1:51234/api/debug/stop
 
 - **插件集合**：CLI 默认只扫工程 `plugins/`（再加 `-p` 指定的目录）；项目服务加载的是引擎内置插件 + 项目根下 `plugins/`。同一份 flow 可能一边能跑、一边报「组件不存在」。
 - **工作目录**：CLI 的相对路径按**当前 shell 目录**解析；Studio 按**项目根**解析。
-- **环境变量**：CLI 的 `-e` 只对本次进程生效；`/api/run` 会在执行期间临时注入 flow 的 `env`，执行完恢复。
+- **环境变量**：CLI 的 `-e` 只对本次进程生效；`/api/run` 在运行子进程内注入 flow 的 `env`，随子进程结束消失。
 - **失败口径**：CLI 是**进程退出码 1**，HTTP 是**状态码 + `ok`**；文案一致，但判断方式不要混。
 
 通用参数（写在子命令前或后都行）：
@@ -837,7 +863,7 @@ ws://127.0.0.1:<port>/?token=<token>
   "type": "log",
   "node": "loadmodel",
   "stream": "stderr",
-  "text": "[警告] 模型 model.joblib 由引擎 v0.0.1 保存，当前引擎 v0.8.0；继续加载，若预测结果异常请重新训练并保存"
+  "text": "[警告] 模型 model.joblib 由引擎 v0.0.1 保存，当前引擎 v0.8.1；继续加载，若预测结果异常请重新训练并保存"
 }
 ```
 
@@ -865,11 +891,11 @@ ws://127.0.0.1:<port>/?token=<token>
 | 取消一次 `/api/run` | 没有取消接口，同步跑完 | 等它结束；要逐步控制改用 `/api/debug/start` 起的 WS（`stop` 只停后续节点） |
 | 跨目录移动文件 | `rename` 只能同目录改名 | `GET /api/file` 读 → `POST /api/file` 写新路径 → `POST /api/delete` 删旧文件 |
 | 递归删除目录 | `/api/delete` 删文件或空目录，目录非空回 `ok:false` | 用 `GET /api/tree` 逐层清空，再删父目录 |
-| 创建**项目根**目录 | 当前版本不提供；`POST /api/projects` 要求目录已存在 | 请用户准备一个空目录，或 `GET /api/fs/dirs` 选一个已有目录再打开（项目内子目录仍用 `POST /api/mkdir`） |
+| 创建**项目根**目录 | 当前版本不提供；打开项目是宿主/前端的事 | 请用户准备一个空目录（`GET /api/fs/dirs` 是宿主/前端的浏览接口，智能体不要调用；项目内子目录仍用 `POST /api/mkdir`） |
 | 读二进制 / >1 MiB 文件 | 只回 `kind`（`binary`/`too_large`）与 `size`，`text` 为 `null` | 让流程用组件把结果缩成 CSV/文本再 `GET /api/file` 读；二进制内容不在本 skill 能力内 |
 | 递归列目录 / 全文搜索 | `tree` 只列一层，没有搜索接口 | 逐层 `GET /api/tree`；搜索先 `GET /api/file` 读文本，在内存里找 |
 | 免认证 / 远程访问 | 只绑 `127.0.0.1`、无认证、`Host` 白名单 | 只能本机调用；远程由用户在目标机起服务并自行转发（不在本 skill 范围） |
-| 直接改插件 / 改产品代码 | 不在 skill 职责内 | 改 `plugins/<插件名>/` 后 `POST /api/projects/restart`；改引擎代码找维护者 |
+| 直接改插件 / 改产品代码 | 项目插件可以用文件接口装（见 `plugins.md`）；全局插件与引擎代码不在 skill 职责内 | 项目插件用 `POST /api/mkdir` + `POST /api/file` 写进项目内相对路径 `plugins/`（下一次 `run` / `validate` 即生效；要看 `/api/plugins` 的新 schema 再 `POST /api/projects/restart`）；全局插件由用户/宿主装，改引擎代码找维护者 |
 
 ---
 
@@ -879,10 +905,10 @@ ws://127.0.0.1:<port>/?token=<token>
 launcher
   GET  /api/health
   GET  /api/projects
-  POST /api/projects            {"path": "<绝对目录>"}
-  GET  /api/fs/dirs?path=
-  POST /api/projects/close      {"root": "<绝对目录>"}
-  POST /api/projects/restart    {"root": "<绝对目录>"}
+  POST /api/projects            {"path": "<绝对目录>"}        # 宿主/前端用
+  GET  /api/fs/dirs?path=                                      # 宿主/前端用
+  POST /api/projects/close      {"id": "<6 位项目 ID>"}
+  POST /api/projects/restart    {"id": "<6 位项目 ID>"}
 
 项目服务（BASE = project.url）
   GET  /api/health

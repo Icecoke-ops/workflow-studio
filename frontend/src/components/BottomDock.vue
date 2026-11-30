@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import { runResourcesText } from '../api'
 import DebugPanel from './DebugPanel.vue'
 
 const props = defineProps({
@@ -23,6 +24,9 @@ const totalMs = computed(() => {
 })
 
 const failedCount = computed(() => props.run?.failedIds?.length || 0)
+
+// 后端拿不到资源用量时 resources 是 null：整行不渲染，不留空行
+const resourceLine = computed(() => runResourcesText(props.run?.resources))
 </script>
 
 <template>
@@ -90,6 +94,7 @@ const failedCount = computed(() => props.run?.failedIds?.length || 0)
               <span class="muted">
                 {{ run.nodes.length }} 个节点返回<template v-if="totalMs !== null"> · 合计 {{ totalMs }} ms</template>
               </span>
+              <span v-if="resourceLine" class="muted">{{ resourceLine }}</span>
               <span v-if="failedCount" class="failed-ids">失败节点：{{ run.failedIds.join(', ') }}</span>
             </div>
 

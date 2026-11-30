@@ -1,6 +1,5 @@
-"""环境变量的解析、覆盖与还原。"""
+"""环境变量的解析与 run_id 生成。"""
 
-import os
 import re
 import secrets
 import time
@@ -21,21 +20,5 @@ def parse_pairs(pairs):
     return result
 
 
-def apply(workflow_env=None, cli_env=None):
-    """按 二级 → 三级 覆盖 os.environ；一级由调用方先写入。"""
-    for layer in (workflow_env, cli_env):
-        if layer:
-            os.environ.update(layer)
-
-
 def new_run_id():
     return time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
-
-
-def snapshot():
-    return dict(os.environ)
-
-
-def restore(state):
-    os.environ.clear()
-    os.environ.update(state)

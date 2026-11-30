@@ -2,6 +2,8 @@
 // Vue/element-plus，这里只测其中的纯函数）。
 // 运行：node tests/test_frontend.mjs
 
+import { readFileSync } from 'node:fs'
+
 import { envToRows, rowsToEnv, envError, attachEnv } from '../frontend/src/workflow.js'
 import { cloneDefault, defaultsFor, buildWorkflow } from '../frontend/src/model.js'
 import { readAddition } from '../frontend/src/addition.js'
@@ -46,10 +48,12 @@ import {
   versionFromStat,
   versionFromSave,
 } from '../frontend/src/fileWatch.js'
+import { sameTreeChildren } from '../frontend/src/treeDiff.js'
 import {
   fetchHealth,
   fetchPlugins,
   runWorkflow,
+  runResourcesText,
   fetchProject,
   fetchTree,
   fetchFile,
@@ -2068,7 +2072,7 @@ addCase('project normalizeProject 同名冲突降级但项目仍可用', () => {
     root: 'C:\\proj',
     name: 'proj',
     launcher: null,
-    errors: ['插件名重复：core（C:\\a\\core.zip 与 C:\\b\\core.zip）'],
+    errors: ['插件名重复：core（多个插件根里存在同名插件目录，请改名或删除其一）'],
   })
   check(state !== null, '冲突载荷有合法 root，不能当成没有项目')
   assertDeepEqual(
@@ -2077,7 +2081,7 @@ addCase('project normalizeProject 同名冲突降级但项目仍可用', () => {
     '降级时 project 仍须合法',
   )
   check(state.degraded === true, `ok:false 必须 degraded:true，实际 ${state.degraded}`)
-  assertDeepEqual(state.errors, ['插件名重复：core（C:\\a\\core.zip 与 C:\\b\\core.zip）'], 'errors 应保留')
+  assertDeepEqual(state.errors, ['插件名重复：core（多个插件根里存在同名插件目录，请改名或删除其一）'], 'errors 应保留')
 })
 
 addCase('project normalizeProject 非对象载荷返回 null', () => {
@@ -2204,6 +2208,59 @@ addCase('fileWatch versionFromSave 完整版本原样返回、缺字段返回 nu
   }
 })
 
+// ---- treeDiff.js（资源管理器树子项的差异判定） ----
+
+// ProjectPanel 传的是 el-tree 的 node.data，即 /api/tree 的条目：{ kind, name, ... }
+function treeEntry(kind, name, extra = {}) {
+  return { kind, name, ...extra }
+}
+
+addCase('treeDiff 顺序无关：同一批子项打乱顺序视为相同', () => {
+  const a = [treeEntry('file', 'b.txt'), treeEntry('dir', 'src'), treeEntry('file', 'a.txt')]
+  const b = [treeEntry('file', 'a.txt'), treeEntry('file', 'b.txt'), treeEntry('dir', 'src')]
+  check(sameTreeChildren(a, b), '打乱顺序应视为同一份子项')
+})
+
+addCase('treeDiff 只看 kind+name：size/mtime/path 变化不算变化', () => {
+  const before = [treeEntry('file', 'a.txt', { size: 10, mtime_ns: 1, path: 'a.txt' })]
+  const after = [treeEntry('file', 'a.txt', { size: 20, mtime_ns: 2, path: 'a.txt' })]
+  check(sameTreeChildren(before, after), 'size/mtime/path 变化不应触发树刷新')
+})
+
+addCase('treeDiff 同名但 kind 不同视为不同', () => {
+  check(
+    !sameTreeChildren([treeEntry('file', 'same')], [treeEntry('dir', 'same')]),
+    '同名换 kind 应判定为变化',
+  )
+})
+
+addCase('treeDiff 改名会变', () => {
+  check(
+    !sameTreeChildren(
+      [treeEntry('file', 'a.txt'), treeEntry('dir', 'src')],
+      [treeEntry('file', 'b.txt'), treeEntry('dir', 'src')],
+    ),
+    '改名应判定为变化',
+  )
+})
+
+addCase('treeDiff 新增或删除会变', () => {
+  const base = [treeEntry('file', 'a.txt'), treeEntry('dir', 'src')]
+  check(!sameTreeChildren(base, [...base, treeEntry('file', 'new.txt')]), '新增应判定为变化')
+  check(!sameTreeChildren(base, [treeEntry('file', 'a.txt')]), '删除应判定为变化')
+})
+
+addCase('treeDiff 两边都空视为相同', () => {
+  check(sameTreeChildren([], []), '两空数组视为相同')
+})
+
+addCase('treeDiff 元素变多但前缀相同仍能识别', () => {
+  const before = [treeEntry('file', 'a.txt')]
+  const after = [treeEntry('file', 'a.txt'), treeEntry('file', 'b.txt')]
+  check(!sameTreeChildren(before, after), '前缀相同但多一个子项应判定为变化')
+  check(!sameTreeChildren(after, before), '反向少一个子项也应判定为变化')
+})
+
 function jsonResponse(status, payload) {
   return { ok: status < 400, status, text: async () => JSON.stringify(payload) }
 }
@@ -2280,6 +2337,64 @@ addCase('api.js 200 合法响应正常 resolve', async () => {
   check(
     run.nodes[0].failed === false && run.nodes[0].outputs[0].port === 'table',
     `runWorkflow 应转换 nodes：${JSON.stringify(run.nodes)}`,
+  )
+})
+
+addCase('api.js run 的 resources 原样透传，null 保持 null', async () => {
+  const resources = { pid: 12345, cpu_ms: 7400.0, peak_rss_mb: 415.2 }
+  const base = {
+    ok: true,
+    errors: [],
+    warnings: [],
+    order: ['n1'],
+    nodes: [{ id: 'n1', component: 'fileio.LoadCSV', ms: 1, outputs: {}, error: null }],
+  }
+  const runOf = (payload) =>
+    withFetchStub(async () => jsonResponse(200, payload), () => runWorkflow({ nodes: [] }))
+
+  const withResources = await runOf({ ...base, resources })
+  assertDeepEqual(withResources.resources, resources, 'resources 应原样透传')
+  check(
+    withResources.ok === true &&
+      withResources.order[0] === 'n1' &&
+      withResources.nodes[0].ms === 1 &&
+      withResources.nodes[0].outputs.length === 0,
+    '五个既有字段的处理不能变',
+  )
+
+  const nullResources = await runOf({ ...base, resources: null })
+  check(nullResources.resources === null, 'resources:null 应保持 null')
+})
+
+addCase('runResourcesText 写成一行：CPU 转秒、内存取整、pid 原样', () => {
+  check(
+    runResourcesText({ pid: 12345, cpu_ms: 7400, peak_rss_mb: 415.2 }) ===
+      '资源：CPU 7.4s · 峰值内存 415 MB · pid 12345',
+    '7400ms / 415.2MB 的文案不对',
+  )
+  check(
+    runResourcesText({ pid: 7, cpu_ms: 12345, peak_rss_mb: 415.6 }) ===
+      '资源：CPU 12.3s · 峰值内存 416 MB · pid 7',
+    '秒的小数位或内存取整不对',
+  )
+  check(
+    runResourcesText(null) === '' && runResourcesText(undefined) === '',
+    'null / undefined 应返回空串，调用方据此不渲染',
+  )
+})
+
+addCase('BottomDock 把资源行接在统计行上，且为空时不渲染', () => {
+  const source = readFileSync(
+    new URL('../frontend/src/components/BottomDock.vue', import.meta.url),
+    'utf8',
+  )
+  check(
+    source.includes('const resourceLine = computed(() => runResourcesText(props.run?.resources))'),
+    'BottomDock 应从 run.resources 取文案',
+  )
+  check(
+    source.includes('v-if="resourceLine"') && source.includes('{{ resourceLine }}'),
+    '资源行必须以 resourceLine 为条件渲染',
   )
 })
 

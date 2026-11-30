@@ -35,6 +35,13 @@ export function payloadErrors(data, fallback = '接口返回失败') {
   return errors.join('；') || fallback
 }
 
+/** 运行资源用量的一行文案：CPU 换成秒（1 位小数）、内存取整；没有数据返回空串，调用方据此不渲染。 */
+export function runResourcesText(resources) {
+  if (!resources) return ''
+  const cpu = (resources.cpu_ms / 1000).toFixed(1)
+  return `资源：CPU ${cpu}s · 峰值内存 ${Math.round(resources.peak_rss_mb)} MB · pid ${resources.pid}`
+}
+
 /** ``std_1.0@table`` -> ``std@table``（与 engine.registry.short_type 一致）。 */
 function shortType(typeId) {
   if (!typeId) return '?'

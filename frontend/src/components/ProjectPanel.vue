@@ -1,9 +1,10 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ContextMenu from './ContextMenu.vue'
 import { deletePath, fetchTree, makeDir, payloadErrors, renamePath, writeFile } from '../api'
 import { joinPath, newFlowText, normalizePath, parentPath, titleFromPath } from '../documents'
+import { sameTreeChildren } from '../treeDiff'
 
 const props = defineProps({
   project: { type: Object, default: null },
@@ -26,12 +27,15 @@ watch(
   () => {
     version.value += 1
     menu.value = null
+    rootNode = null
+    startPolling()
   },
 )
 
 /** el-tree 懒加载：根节点是项目名，其余按展开时请求一层。 */
 async function loadNode(node, resolve) {
   if (node.level === 0) {
+    rootNode = node // 轮询从这里下探，唯一的树入口
     resolve(rootNodes.value)
     return
   }
@@ -40,7 +44,7 @@ async function loadNode(node, resolve) {
     if (data.ok === false) throw new Error(payloadErrors(data, '操作失败'))
     resolve(sortEntries(data.entries || []))
   } catch (err) {
-    ElMessage.error(`读取目录失败：${err.message}`)
+    if (!quietLoads.has(node)) ElMessage.error(`读取目录失败：${err.message}`)
     resolve([])
   }
 }
@@ -85,14 +89,96 @@ function onMenuSelect(item) {
   item.action()
 }
 
-function refreshNode(node) {
-  if (!node) {
-    version.value += 1
-    return
+/** 先序遍历：记下这个目录底下所有还展开着的后代路径。 */
+function collectExpanded(node, keep) {
+  for (const child of node.childNodes) {
+    if (child.isLeaf || !child.expanded) continue
+    keep.add(child.data.path)
+    collectExpanded(child, keep)
   }
-  node.loaded = false
-  node.expand()
 }
+
+/** 刷新完成后把原来展开着的后代逐层展开（深一层要等上一层加载完才有节点）。 */
+function restoreExpanded(node, keep, quiet) {
+  if (!rootNode) return // 已卸载：递归到此为止
+  for (const child of node.childNodes) {
+    if (child.isLeaf || !keep.has(child.data.path)) continue
+    if (quiet) quietLoads.add(child)
+    child.expand(() => {
+      quietLoads.delete(child)
+      restoreExpanded(child, keep, quiet)
+    })
+  }
+}
+
+/** 重建一个目录；quiet 是后台轮询发起的，加载失败不打扰用户。 */
+function refreshNode(node, quiet = false) {
+  const keep = new Set()
+  collectExpanded(node, keep)
+  if (quiet) quietLoads.add(node)
+  else quietLoads.delete(node)
+  node.loaded = false
+  node.expand(() => {
+    quietLoads.delete(node)
+    restoreExpanded(node, keep, quiet)
+  })
+}
+
+// ---- 外部改动的轮询 ------------------------------------------------------
+// 目录变更没有通知渠道：/api/tree 只列一层、没有变更事件，/api/stat 对目录只回 kind、
+// 不返回 mtime_ns，当不了变更源。而脚本/资源管理器在项目里建目录是正常用法，
+// 所以只能按固定间隔遍历当前展开的子树，签名不同才重建那一层（不整棵重建）。
+const POLL_MS = 3000
+let rootNode = null // el-tree 的根节点（level 0）；置 null 同时表示「已卸载/已切项目」
+let pollTimer = 0
+let polling = false
+const quietLoads = new WeakSet() // 后台轮询触发的刷新：加载失败不弹提示
+
+/** 一轮轮询：从根往下扫展开着的目录，串行请求，失败静默跳过。 */
+async function pollTree() {
+  if (polling || !rootNode || document.hidden) return
+  polling = true
+  try {
+    const queue = [...rootNode.childNodes]
+    for (let index = 0; index < queue.length; index += 1) {
+      const node = queue[index]
+      if (node.isLeaf || !node.loaded || !node.expanded) continue
+      const data = await fetchTree(node.data.path).catch(() => null) // 服务暂时不可用：下一轮再试
+      // 已卸载、被收起、或这一层正在重载：都别碰它
+      if (!rootNode || !node.loaded || !node.expanded) continue
+      if (!data || data.ok === false) continue
+      if (sameTreeChildren(node.childNodes.map((child) => child.data), data.entries || [])) {
+        queue.push(...node.childNodes) // 没变化才继续往下走
+        continue
+      }
+      refreshNode(node, true)
+      // 整层已重建，新子树下一轮再走
+    }
+  } finally {
+    polling = false
+  }
+}
+
+function startPolling() {
+  stopPolling()
+  pollTimer = setInterval(pollTree, POLL_MS)
+}
+
+function stopPolling() {
+  if (!pollTimer) return
+  clearInterval(pollTimer)
+  pollTimer = 0
+}
+
+window.addEventListener('focus', pollTree)
+document.addEventListener('visibilitychange', pollTree)
+onMounted(startPolling)
+onBeforeUnmount(() => {
+  stopPolling()
+  window.removeEventListener('focus', pollTree)
+  document.removeEventListener('visibilitychange', pollTree)
+  rootNode = null
+})
 
 async function promptName(title, value) {
   const result = await ElMessageBox.prompt('名称', title, {

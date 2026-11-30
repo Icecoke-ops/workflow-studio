@@ -2,8 +2,9 @@
 
     python tests/test_launcher.py
 
-覆盖：落地页 / health / 目录浏览、项目打开与复用、重启（端口不变）、端口被占用
-时重启失败、关闭、父进程被强杀后的孤儿看门狗，以及 launcher_contract 五个校验器。
+覆盖：落地页 / health / 目录浏览、项目打开与复用、按 6 位 id 关闭与重启（端口不变）、
+id 的形状/唯一/大小写敏感、旧 {"root": …} 请求体被拒且不影响项目、端口被占用时重启
+失败、父进程被强杀后的孤儿看门狗，以及 launcher_contract 五个校验器。
 所有子进程、端口和临时目录在 main() 的 finally 里清干净。
 """
 
@@ -340,13 +341,24 @@ def _open(ctx, path):
     return ctx.track(payload["project"])
 
 
-def _close(ctx, root):
-    return http_json(ctx.base, "/api/projects/close", payload={"root": str(root)})
+def _check_id(project_id, what="项目 id"):
+    """契约：6 位、只含 [A-Za-z]（大小写敏感由调用方按原值比较）。"""
+    check(
+        isinstance(project_id, str)
+        and len(project_id) == 6
+        and project_id.isascii()
+        and project_id.isalpha(),
+        f"{what} 必须是 6 位 [A-Za-z]：{project_id!r}",
+    )
 
 
-def _restart(ctx, root, timeout=10.0):
+def _close(ctx, project_id):
+    return http_json(ctx.base, "/api/projects/close", payload={"id": project_id})
+
+
+def _restart(ctx, project_id, timeout=10.0):
     return http_json(
-        ctx.base, "/api/projects/restart", payload={"root": str(root)}, timeout=timeout
+        ctx.base, "/api/projects/restart", payload={"id": project_id}, timeout=timeout
     )
 
 
@@ -358,6 +370,7 @@ def case_open_project(ctx):
         project["url"] == f"http://127.0.0.1:{project['port']}",
         f"url 应为项目端口：{project['url']!r}",
     )
+    _check_id(project["id"])
     check(pid_alive(project["pid"]), f"项目子进程必须活着：pid={project['pid']}")
     status, _, health = http_json(project["url"], "/api/health")
     check(status == 200 and health.get("ok") is True, f"项目子进程 health 不对：{health!r}")
@@ -385,6 +398,7 @@ def case_same_path_reuses_process(ctx):
     check(ctx.current is not None, "前置：项目应已打开")
     first = ctx.current
     second = _open(ctx, ctx.project)
+    check(second["id"] == first["id"], f"同目录必须复用 id：{first['id']} → {second['id']}")
     check(second["pid"] == first["pid"], f"同目录必须复用 pid：{first['pid']} → {second['pid']}")
     check(second["port"] == first["port"], f"同目录必须复用端口：{first['port']} → {second['port']}")
     status, _, listing = http_json(ctx.base, "/api/projects")
@@ -395,16 +409,26 @@ def case_same_path_reuses_process(ctx):
         roots.count(str(ctx.project.resolve())) == 1,
         f"同目录只能有一条运行记录：{roots}",
     )
+    entries = [
+        entry
+        for entry in listing["projects"]
+        if entry["root"] == str(ctx.project.resolve())
+    ]
+    check(
+        entries[0]["id"] == first["id"],
+        f"list 里的 id 必须与 open 返回一致：{entries[0]['id']!r} != {first['id']!r}",
+    )
 
 
 def case_restart_keeps_port(ctx):
     check(ctx.current is not None, "前置：项目应已打开")
     old = ctx.current
-    status, _, payload = _restart(ctx, ctx.project)
+    status, _, payload = _restart(ctx, old["id"])
     check(status == 200, f"重启应为 200，实际 {status}")
     _contract(check_project_result, payload)
     check(payload["ok"] is True, f"重启应成功：{payload!r}")
     new = ctx.track(payload["project"])
+    check(new["id"] == old["id"], f"重启必须沿用同一 id：{old['id']} → {new['id']}")
     check(new["port"] == old["port"], f"重启必须沿用原端口：{old['port']} → {new['port']}")
     check(new["pid"] != old["pid"], f"重启必须换新进程：pid 仍为 {new['pid']}")
     check(pid_alive(new["pid"]), f"重启后的子进程必须活着：pid={new['pid']}")
@@ -437,7 +461,7 @@ def case_restart_port_taken(ctx):
     holder.listen(1)
     ctx.holder = holder
     try:
-        status, _, payload = _restart(ctx, ctx.project, timeout=180.0)
+        status, _, payload = _restart(ctx, project["id"], timeout=180.0)
         check(status == 200, f"端口被占时重启仍应回 200：{status}")
         _contract(check_project_result, payload)
         check(payload["ok"] is False, f"端口被占时重启必须失败：{payload!r}")
@@ -463,7 +487,7 @@ def case_restart_port_taken(ctx):
 
 def case_close_project(ctx):
     project = _open(ctx, ctx.project)
-    status, _, payload = _close(ctx, ctx.project)
+    status, _, payload = _close(ctx, project["id"])
     check(status == 200, f"关闭应为 200，实际 {status}")
     _contract(check_close, payload)
     check(payload == {"ok": True, "errors": []}, f"关闭载荷不对：{payload!r}")
@@ -478,20 +502,153 @@ def case_close_project(ctx):
     status, _, listing = http_json(ctx.base, "/api/projects")
     _contract(check_projects, listing)
     roots = [entry["root"] for entry in listing["projects"]]
+    ids = [entry["id"] for entry in listing["projects"]]
     check(str(ctx.project.resolve()) not in roots, f"关闭后列表不应再有它：{roots}")
-    status, _, payload = _close(ctx, ctx.project)
-    check(status == 200 and payload["ok"] is False, f"重复关闭应 ok:false：{payload!r}")
+    check(project["id"] not in ids, f"关闭后 id 不应还在列表里：{ids}")
+    status, _, payload = _close(ctx, project["id"])
+    check(status == 400, f"重复关闭应 400，实际 {status}")
+    check(payload["ok"] is False, f"重复关闭应 ok:false：{payload!r}")
     check(
-        any("项目未运行" in item for item in payload["errors"]),
-        f"重复关闭应报「项目未运行」：{payload['errors']!r}",
-    )
-    status, _, payload = _close(ctx, ctx.other)
-    check(status == 200 and payload["ok"] is False, f"关闭未运行项目应 ok:false：{payload!r}")
-    check(
-        any("项目未运行" in item for item in payload["errors"]),
-        f"未运行项目文案不对：{payload['errors']!r}",
+        any("没有 id 为" in item for item in payload["errors"]),
+        f"重复关闭应报「没有 id 为」：{payload['errors']!r}",
     )
     ctx.current = None
+
+
+def case_project_id_unique(ctx):
+    """两个不同目录同时打开：各拿一个合法 id，互不相同，列表里也不重复。"""
+    first = _open(ctx, ctx.project)
+    second = _open(ctx, ctx.other)
+    _check_id(first["id"])
+    _check_id(second["id"])
+    check(first["id"] != second["id"], f"不同项目不能撞 id：{first['id']!r}")
+    status, _, listing = http_json(ctx.base, "/api/projects")
+    check(status == 200, f"项目列表应为 200，实际 {status}")
+    _contract(check_projects, listing)
+    ids = [entry["id"] for entry in listing["projects"]]
+    check(len(ids) == len(set(ids)), f"一次列出的 id 必须唯一：{ids}")
+    check(
+        set(ids) == {first["id"], second["id"]},
+        f"列表 id 与 open 返回不一致：{ids} vs {first['id']!r}/{second['id']!r}",
+    )
+    for project in (first, second):
+        status, _, payload = _close(ctx, project["id"])
+        check(status == 200 and payload["ok"] is True, f"清理关闭失败：{payload!r}")
+    ctx.current = None
+
+
+def case_close_then_reopen_new_id(ctx):
+    """关闭后重新打开同一目录：拿新 id，旧 id 立即失效且动不到新项目。"""
+    first = _open(ctx, ctx.project)
+    status, _, payload = _close(ctx, first["id"])
+    check(status == 200 and payload["ok"] is True, f"首次关闭应成功：{status} {payload!r}")
+    second = _open(ctx, ctx.project)
+    _check_id(second["id"])
+    check(second["id"] != first["id"], f"关闭后重开必须换新 id：{first['id']!r} 复用了")
+    check(pid_alive(second["pid"]), f"重开后的子进程必须活着：pid={second['pid']}")
+    status, _, payload = _close(ctx, first["id"])
+    check(status == 400, f"旧 id 关闭应 400，实际 {status}")
+    check(payload["ok"] is False, f"旧 id 关闭应 ok:false：{payload!r}")
+    check(
+        any("没有 id 为" in item for item in payload["errors"]),
+        f"旧 id 关闭文案不对：{payload['errors']!r}",
+    )
+    check(pid_alive(second["pid"]), f"旧 id 不能关掉新项目：pid={second['pid']}")
+    status, _, listing = http_json(ctx.base, "/api/projects")
+    entries = [
+        entry
+        for entry in listing["projects"]
+        if entry["root"] == str(ctx.project.resolve())
+    ]
+    check(
+        len(entries) == 1 and entries[0]["id"] == second["id"],
+        f"旧 id 不能动到新项目：{entries!r}",
+    )
+    status, _, payload = _close(ctx, second["id"])
+    check(status == 200 and payload["ok"] is True, f"清理关闭失败：{payload!r}")
+    ctx.current = None
+
+
+def case_id_case_sensitive(ctx):
+    """id 大小写敏感：全小写/全大写变体一律 400，项目必须保持原状。"""
+    project = _open(ctx, ctx.project)
+    variants = {project["id"].lower(), project["id"].upper()} - {project["id"]}
+    check(bool(variants), f"6 位字母 id 应有大小写变体：{project['id']!r}")
+    for variant in sorted(variants):
+        for path in ("/api/projects/close", "/api/projects/restart"):
+            status, _, payload = http_json(ctx.base, path, payload={"id": variant})
+            check(
+                status == 400,
+                f"{path} 收到大小写不同的 id 应 400：{variant!r} → {status}",
+            )
+            check(payload["ok"] is False, f"{path} 大小写变体应 ok:false：{payload!r}")
+            check(
+                any("没有 id 为" in item for item in payload["errors"]),
+                f"{path} 大小写变体文案不对：{payload['errors']!r}",
+            )
+    check(pid_alive(project["pid"]), f"大小写变体不能关掉项目：pid={project['pid']}")
+    check(port_open(project["port"]), f"大小写变体不能停掉项目端口：{project['port']}")
+    status, _, listing = http_json(ctx.base, "/api/projects")
+    entries = [
+        entry
+        for entry in listing["projects"]
+        if entry["root"] == str(ctx.project.resolve())
+    ]
+    check(
+        len(entries) == 1
+        and entries[0]["id"] == project["id"]
+        and entries[0]["pid"] == project["pid"],
+        f"项目必须保持原状：{entries!r}",
+    )
+    status, _, payload = _close(ctx, project["id"])
+    check(status == 200 and payload["ok"] is True, f"清理关闭失败：{payload!r}")
+    ctx.current = None
+
+
+def case_legacy_root_body_rejected(ctx):
+    """旧 {"root": …} 与缺 id 一律 400「请求体缺少 id 字符串」，项目不受影响。"""
+    project = _open(ctx, ctx.project)
+    expected = {"ok": False, "errors": ["请求体缺少 id 字符串"]}
+    bodies = ({"root": project["root"]}, {}, {"id": 12345}, {"id": ""})
+    for path in ("/api/projects/close", "/api/projects/restart"):
+        for body in bodies:
+            status, _, payload = http_json(ctx.base, path, payload=body)
+            check(status == 400, f"{path} 收到 {body!r} 应 400，实际 {status}")
+            check(payload == expected, f"{path} 收到 {body!r} 载荷不对：{payload!r}")
+    check(pid_alive(project["pid"]), f"旧请求体不能关掉项目：pid={project['pid']}")
+    check(port_open(project["port"]), f"旧请求体不能停掉项目端口：{project['port']}")
+    status, _, listing = http_json(ctx.base, "/api/projects")
+    entries = [
+        entry
+        for entry in listing["projects"]
+        if entry["root"] == str(ctx.project.resolve())
+    ]
+    check(
+        len(entries) == 1
+        and entries[0]["id"] == project["id"]
+        and entries[0]["port"] == project["port"]
+        and entries[0]["pid"] == project["pid"],
+        f"旧请求体不能改变项目状态：{entries!r}",
+    )
+    status, _, payload = _close(ctx, project["id"])
+    check(status == 200 and payload["ok"] is True, f"清理关闭失败：{payload!r}")
+    ctx.current = None
+
+
+def case_unknown_id_rejected(ctx):
+    """未知 id 的 close/restart 都是 400 +「没有 id 为」，列表不变。"""
+    status, _, before = http_json(ctx.base, "/api/projects")
+    unknown = "ZzZzZz"
+    for path in ("/api/projects/close", "/api/projects/restart"):
+        status, _, payload = http_json(ctx.base, path, payload={"id": unknown})
+        check(status == 400, f"{path} 未知 id 应 400，实际 {status}")
+        check(payload["ok"] is False, f"{path} 未知 id 应 ok:false：{payload!r}")
+        check(
+            any("没有 id 为" in item and unknown in item for item in payload["errors"]),
+            f"{path} 未知 id 文案不对：{payload['errors']!r}",
+        )
+    status, _, after = http_json(ctx.base, "/api/projects")
+    check(after == before, f"未知 id 不能改变项目列表：{before!r} → {after!r}")
 
 
 def case_orphan_watchdog(ctx):
@@ -520,6 +677,7 @@ def case_orphan_watchdog(ctx):
 
 def _project_payload(**overrides):
     payload = {
+        "id": "AbCdEf",
         "root": r"C:\demo",
         "name": "demo",
         "port": 3000,
@@ -563,6 +721,14 @@ def case_contract_projects(ctx):
         ),
         "1-65535",
     )
+    for bad_id in (None, 123456, "AbC", "AbCdE1", "Ab-CdE"):
+        expect_raises(
+            LauncherError,
+            lambda bad_id=bad_id: check_projects(
+                {"ok": True, "errors": [], "projects": [_project_payload(id=bad_id)]}
+            ),
+            "6 位大小写字母",
+        )
 
 
 def case_contract_project_result(ctx):
@@ -586,6 +752,13 @@ def case_contract_project_result(ctx):
             {"ok": True, "errors": [], "project": _project_payload(pid=0)}
         ),
         "正整数",
+    )
+    missing = _project_payload()
+    del missing["id"]
+    expect_raises(
+        LauncherError,
+        lambda: check_project_result({"ok": True, "errors": [], "project": missing}),
+        "6 位大小写字母",
     )
 
 
@@ -654,10 +827,15 @@ CASES = [
     ("launcher 超限请求体 413 而不是连接重置", case_body_limit),
     ("项目打开：形状与子进程 health", case_open_project),
     ("项目子进程 /api/project 的 root 一致", case_child_project_info),
-    ("同一 path 再开复用 pid/port", case_same_path_reuses_process),
+    ("同一 path 再开复用 id/pid/port", case_same_path_reuses_process),
     ("重启：端口不变、pid 变且子进程活着", case_restart_keeps_port),
     ("端口被占时重启失败且不换端口", case_restart_port_taken),
-    ("关闭：端口释放、列表移除、未运行报错", case_close_project),
+    ("关闭：端口释放、列表移除、旧 id 报错", case_close_project),
+    ("两个项目 id 各自合法且互不相同", case_project_id_unique),
+    ("关闭后重开拿新 id，旧 id 失效", case_close_then_reopen_new_id),
+    ("id 大小写敏感：变体 400 且项目不受影响", case_id_case_sensitive),
+    ("旧 root 请求体与缺 id 被拒且不影响项目", case_legacy_root_body_rejected),
+    ("未知 id 的 close/restart 都 400", case_unknown_id_rejected),
     ("launcher 被强杀后子进程自行退出", case_orphan_watchdog),
     ("contract check_health", case_contract_health),
     ("contract check_projects", case_contract_projects),

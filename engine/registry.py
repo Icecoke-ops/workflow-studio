@@ -21,6 +21,7 @@ from .loader import (
     _purge_modules,
     add_all_to_sys_path,
     load_plugin,
+    name_conflict_message,
     scan_plugin_root,
     unmount_plugins,
 )
@@ -90,15 +91,12 @@ class Registry:
 
         # 候选之间重名必须在任何校验/挂载之前拦住：结构校验失败的那份会被
         # 跳过，但它仍是 sys.path 上的同名包，后来的同名插件会 import 到它的代码。
-        first_seen = {}
+        first_seen = set()
         for plugin_dir in candidates:
             package = plugin_dir.name
-            previous = first_seen.get(package)
-            if previous is not None:
-                raise PluginNameConflict(
-                    f"插件名重复：{package}（{previous} 与 {Path(plugin_dir).resolve()}）"
-                )
-            first_seen[package] = str(Path(plugin_dir).resolve())
+            if package in first_seen:
+                raise PluginNameConflict(name_conflict_message(package))
+            first_seen.add(package)
 
         valid = []
         for plugin_dir in candidates:

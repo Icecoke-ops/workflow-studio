@@ -57,12 +57,34 @@
 
 `plugin` 写错（例如带版本 `fileio_1.0`）会得到 `组件 xxx.yyy 不存在`；先回 `/api/plugins` 抄名字。
 
-**批内例外**：某个节点自身解析失败（`id` 缺失或重复）时，校验器会跳过它的组件/参数/端口检查，所以这些错误不会和「id 重复」同一批报出。看到 `id 重复` 时，改完 id 要**再验一次**，别以为只剩这一条。同理，节点数量对不上时，后面的连线/排序检查也会整体跳过。
+**批内例外**：某个节点自身解析失败（`id` 缺失或重复）时，校验器会跳过它的组件/参数/端口检查，所以这些错误不会和「id 重复」同一批报出。看到 `id 重复` 时，改完 id 要**再验一次**，别以为只剩这一条。同理，节点数量对不上时，后面的连线/排序检查会整体跳过；只要已经存在字段/配置/端口类错误，排序与环检测就整体跳过——修完都要再验一次才能看到环。
 
 节点里放编辑器字段（例如 `position`）会被拒：
 
 ```json
 {"ok": false, "errors": ["nodes[0]: 未知字段 ['position']"], "warnings": [], "order": []}
+```
+
+### 2.1 修改已有节点
+
+没有节点级接口，改的是同一个 JSON 对象（整文件写回）。按要改的部分分开处理：
+
+- **改 `config`**：按该组件当前的 `config_schema` 重写；旧组件留下的键报「未知参数」，新组件必填项没给报「缺少必填参数」。
+- **换组件**（`plugin` / `component` 一起换）：`config` 与 `inputs` 都要按新组件的 schema 重写；旧键大概率领「未知参数」，旧端口名可能报「组件没有这个输入端口」或「类型不匹配」。
+- **加一条边**：在目标节点 `inputs` 里加 `{入端口: {"from": 上游节点 id, "port": 上游输出端口}}`；**删一条边**：删掉这个键（不是删节点）。
+- **删节点**：先删掉所有指向它的 `inputs` 条目，否则报「来源节点 xxx 不存在」；留下的孤立节点只是 warning。
+- 改完 `order` 可能变化，**重新 `validate`**，不要拿旧 `order` 去对应。
+
+真实报错——换组件后旧 `config` 没清：
+
+```json
+{"ok": false, "errors": ["nodes[1]（select）.config: 未知参数 ['path']", "nodes[1]（select）.config.columns: 缺少必填参数（列名）"], "warnings": [], "order": []}
+```
+
+删节点没清引用：
+
+```json
+{"ok": false, "errors": ["nodes（select）.inputs.data: 来源节点 gone 不存在"], "warnings": [], "order": []}
 ```
 
 ---
@@ -101,6 +123,8 @@
 ---
 
 ## 4. `inputs`：接线
+
+连线**只写在目标节点的 `inputs` 里**：`.flow` 没有 `edges` 数组，也没有 `source` / `target` / `sourceHandle` / `targetHandle`；写进去会报未知字段。连接对象只用 `from` 与 `port` 两个键。
 
 形状固定为 `{入端口名: {"from": 来源节点 id, "port": 来源节点的输出端口}}`。没有边就是空对象或省略。
 
@@ -196,12 +220,13 @@
 
 ---
 
-## 8. 三个样例文件
+## 8. 四个样例文件
 
 | 文件 | 演示什么 | 校验结果（真跑） |
 |---|---|---|
 | `flows/minimal.flow` | 单节点、只有必填 `config` | `ok:true` + 孤立节点警告 |
 | `flows/two_nodes.flow` | `env` + `${INPUT}` + 一条连线 + 默认值省略 | `ok:true`，`order: ["load","select"]` |
-| `flows/with_addition.flow` | 同上 + `addition` 块 | `ok:true`，`order` 不变 |
+| `flows/three_nodes.flow` | 三节点 `load → select → save`，结果落盘 | `ok:true`，`order: ["load","select","save"]` |
+| `flows/with_addition.flow` | 同上（两节点）+ `addition` 块 | `ok:true`，`order` 不变 |
 
-这三个文件直接可当模板：换掉 `data.csv` 与组件名即可。注意 `minimal.flow` 是单节点，`validate` 会给孤立节点警告，这是正常的。
+这些文件直接可当模板：换掉 `data.csv` 与组件名即可。注意 `minimal.flow` 是单节点，`validate` 会给孤立节点警告，这是正常的。

@@ -5,252 +5,114 @@ description: 当用户要求创建、编辑、校验、执行 workflow-studio �
 
 # workflow-studio
 
-本地数据分析工作流：一个项目目录 + 一个 JSON `.flow` + 一小组 HTTP 接口。引擎按 DAG 顺序执行插件组件，`studio` 提供两类本地服务：
+本地数据分析工作流平台：一个项目目录 + 若干 JSON `.flow` 文件，引擎按 DAG 顺序执行插件组件，`studio` 提供 launcher（项目管理）与项目服务（文件、校验、执行）。本 skill 用 `scripts/` 里的脚本操作它——**不需要自己写 HTTP 请求**。
 
-- **launcher**（固定端口，默认 `8765`）：打开/关闭/重启项目、浏览目录。
-- **项目服务**（随机端口，由 launcher 拉起）：项目文件读写、插件清单、校验、执行、调试。
+## 快速开始
 
-你是通过 HTTP 操作它，**不改它的产品代码**。
-
-> **铁律（第一条）：不直接读写本地磁盘上的项目文件。**
-> 项目文件的读、写、改、建、删、改名、查版本，一律走 Studio 的 HTTP 接口。`read`/`write` 工具、shell 重定向、`os.` 直接改盘都禁止。
-
-为什么不能用本地文件工具：
-
-1. **路径边界只在服务端执行**：相对路径、拒绝 `..`/绝对路径/盘符/链接越界，全在服务端；自己拼路径等于没有边界。
-2. **插件状态只在服务端**：加载了哪些插件目录、同名插件直接报错、哪些子目录不是插件（`/api/project` 的 `skipped`），都是进程内状态。
-3. **校验与执行要同一份上下文**：`/api/validate` 与 `/api/run` 共用同一 registry；另跑 CLI 的插件集合与工作目录都可能不同。
-4. **智能体可能没有本地文件权限**：整个闭环必须只用 HTTP 完成；要落盘就让流程里的 `SaveCSV`/`SaveModel` 写，再 `GET /api/file` 读。
-
-`examples/e2e.py` 连输入文件也走 `POST /api/file`——示例本身在演示接口。
-
-## 正确姿势（照抄；不要用 shell / 本地文件工具）
-
-| 要做的事 | 用接口 | 不要用 |
-|---|---|---|
-| 进入项目 | `POST /api/projects`（launcher）→ 取 `project.url` | `cd`、自己拼本地路径 |
-| 列项目目录 | `GET /api/tree?path=`（只列一层） | `ls`、`dir`、glob |
-| 读文件 | `GET /api/file?path=` | `read`、`cat`、`type` |
-| 查文件版本 | `GET /api/stat?path=` → `mtime_ns` | `stat`、`ls -l` |
-| 读插件与 schema | `GET /api/plugins` | 读 `plugins/<name>/` 源码、翻组件实现 |
-| 新建 / 覆盖文件 | `POST /api/file`（整文件） | `write`、`echo >` |
-| 新建目录 | `POST /api/mkdir` | `mkdir` |
-| 改名 | `POST /api/rename` | `mv`、`ren` |
-| 删除 | `POST /api/delete`（删文件或空目录） | `rm`、`del`、`rmdir` |
-| 校验 / 执行 | `POST /api/validate`、`POST /api/run` | `python -m engine …` |
-
-**进入项目的链路是固定的**：先 `POST /api/projects`（launcher，默认 `http://127.0.0.1:8765`），从响应里取 `project.url`；之后所有项目接口都打这个 `url`，不要自己猜端口。
-
-## 前置条件
-
-1. Python **3.12**，仓库根目录执行：
-
-   ```bash
-   pip install -r requirements.txt   # 只有调试/官方插件需要；引擎本身零依赖
-   ```
-
-2. 起 launcher（只绑 `127.0.0.1`，无认证）：
-
-   ```bash
-   python -m studio --port 8765
-   ```
-
-   看到 `[studio] launcher 监听 http://127.0.0.1:8765/` 即就绪。
-
-   **已经拿到 HTTP 地址时（例如用户只给了 `http://127.0.0.1:8765`，或你没有本机进程权限）**：跳过第 1、2 步，直接进「五步闭环」，把该地址当 launcher 地址；不要为了“准备环境”去起进程或碰本地文件。
-
-3. 探活：
-
-   ```bash
-   curl -s http://127.0.0.1:8765/api/health
-   # {"ok": true}
-   ```
-
-## 五步闭环
-
-### 1. 打开项目
-
-**前置条件：项目根目录必须已经存在**（由用户或宿主环境准备好）。当前版本**没有创建项目根目录的接口**——`POST /api/projects` 对不存在的路径直接回 `400 {"ok":false,"errors":["目录不存在或不是目录：…"]}`。
-
-- 不要用 shell/本地命令创建目录（`mkdir`、`New-Item`、`os.makedirs` 都算）。
-- 需要新项目时：先 `GET /api/fs/dirs` 浏览**已存在**的目录，或直接告诉用户「请先准备一个空目录，我再打开它」。
-- 这条只限制**项目根**；项目**内部**的子目录属于正常工作，用 `POST /api/mkdir`（见第 3 步）。
-- `examples/e2e.py` 用 `tempfile.mkdtemp()` 自建临时根目录，那是**测试脚手架**（脚本自己建、跑完删）；智能体不要照抄，真实项目必须由用户或宿主准备好。
+脚本都在本包 `scripts/`，纯标准库，Windows 下 `python` 直接跑：
 
 ```bash
-curl -s -X POST http://127.0.0.1:8765/api/projects \
-  -H "Content-Type: application/json" \
-  -d '{"path": "D:/work/demo"}'
+python scripts/project.py list
 ```
 
-记下响应里的 `project.url`（例如 `http://127.0.0.1:51234`）——后面所有项目接口都用它。幂等：重复打开同一目录返回同一个 `port`/`pid`。
+- **项目用 ID 寻址**：`project.py list` 里每个项目有 6 位字母 ID（如 `AbCdEf`）；其余命令一律 `--project AbCdEf`。ID **大小写敏感**，抄错一个字母会得到「没有 id 为 … 的项目」。
+- 项目由宿主/前端打开与关闭，skill 里**没有** `open` / `close`；脚本只在**已打开**的项目里工作。
+- `--launcher`：默认取环境变量 `WFS_LAUNCHER`，再默认 `http://127.0.0.1:8765`。
+- `--project`：默认取环境变量 `WFS_PROJECT`（存的是**项目 ID**，不是路径）。
+- 与项目服务打交道的命令，开始前会先做一次 **5 秒健康检查**：服务没响应就立刻报错退出，不会挂住；`project.py list` / `restart` 只与 launcher 通信，不做这个预检（`restart` 正是卡死时的恢复动作）。
+- 除 `flow.py get`（直接输出 flow 原文）和 `-h/--help`（普通帮助文本）外，stdout 只有 JSON（成功也带 `"ok": true`）。
+- 失败看 `errors`（数组）与 `status`（HTTP 状态码；连接失败为 `null`）。
+- 退出码：`0` 成功；`1` 业务失败（`ok:false`、HTTP/连接错误、未知 ID）；`2` 参数或用法错误。
 
-项目里还没有输入文件（如 `data.csv`）时，同样用 `POST /api/file` 写进项目根，不要直接落盘。
+安装（由用户/宿主完成）：把整个目录复制到智能体 skill 目录并命名为 `workflow-studio/`（目录名须与 frontmatter 的 `name` 一致）。
 
-> Windows：`cmd` 里 `curl` 单引号不生效（会得到 `请求体不是合法 JSON`）；改用双引号转义，或直接用 `examples/client.py`（推荐）。
+## 功能表
 
-### 2. 读插件（接线的唯一事实来源）
+| 要做的事 | 命令 |
+|---|---|
+| 列出已打开的项目（拿 ID） | `python scripts/project.py list` |
+| 项目概况（引擎、插件数、skipped） | `python scripts/project.py info --project ID` |
+| 重启项目（刷新插件 schema / 计数快照时用） | `python scripts/project.py restart --project ID` |
+| 列目录（只一层） | `python scripts/file.py ls --project ID [--path P]` |
+| 读文件 | `python scripts/file.py read --project ID --path P` |
+| 新建 / 整文件覆盖写 | `python scripts/file.py write --project ID --path P --text T`（或 `--from F`、`-` 读 stdin） |
+| 新建目录 | `python scripts/file.py mkdir --project ID --path P` |
+| 改名 / 删除 / 查版本 | `python scripts/file.py rename --project ID --path P --name N`；`delete`；`stat --project ID --path P` |
+| 插件与组件清单（不含 schema） | `python scripts/plugin.py list --project ID` |
+| 单个组件的三个 schema | `python scripts/plugin.py schema --project ID table.SelectColumns` |
+| 读 flow 原文 | `python scripts/flow.py get --project ID --path P` |
+| 写 flow（先验 JSON 再写） | `python scripts/flow.py put --project ID --path P --from F`（或 `-` 读 stdin） |
+| 校验 flow | `python scripts/flow.py validate --project ID TARGET` |
+| 执行 flow | `python scripts/flow.py run --project ID TARGET`（默认不限超时，可用 `--timeout SECONDS` 限） |
+
+`TARGET` 只接受**项目内相对路径**（如 `flows/demo.flow`）；本地文件不能当 TARGET，要先把内容经 `file.py write` 或 `flow.py put --from` 写进项目。改已有 flow：`flow.py get` 拿原文 → 改 JSON → `flow.py put` 整文件写回（没有节点级 patch）。
+
+## 一条完整序列（可直接照抄）
+
+以下命令都在 skill 目录下执行；`AbCdEf` 是示例 ID，换成 `project.py list` 里的真实值；`./data.csv` 是本地输入文件（没有就先用 `file.py write --text` 造一个小 CSV）。
 
 ```bash
-curl -s http://127.0.0.1:51234/api/plugins
+# 1. 找到项目 ID（项目由宿主/前端打开，脚本不负责打开）
+python scripts/project.py list
+
+# 2. 输入数据经接口写进项目（不要本地拷贝）
+python scripts/file.py write --project AbCdEf --path data.csv --from ./data.csv
+
+# 3. 建 flows 目录，把本包自带的三节点模板写进项目
+python scripts/file.py mkdir --project AbCdEf --path flows
+python scripts/flow.py put --project AbCdEf --path flows/demo.flow --from flows/three_nodes.flow
+
+# 4. 校验（错误一次列全）
+python scripts/flow.py validate --project AbCdEf flows/demo.flow
+
+# 5. 执行，看每个节点的 outputs 预览
+python scripts/flow.py run --project AbCdEf flows/demo.flow
+
+# 6. 读结果文件（模板末尾的 SaveCSV 写出的）
+python scripts/file.py read --project AbCdEf --path result.csv
+
+# 7. 结束：项目保持打开，由宿主/前端关闭，不要自己关
 ```
 
-只关注三样：
+写完 flow 先 `validate` 再 `run`；报错按 `references/errors.md` 的文案对照改。
 
-- `plugins[].name` → 节点里的 `plugin`（短名，不带版本）。
-- `components[].name` → 节点里的 `component`。
-- `config_schema` / `input_schema` / `output_schema` → 怎么填参数、谁能接谁。
+## 多轮实验怎么组织（建议，不是规则）
 
-**不要凭记忆写组件名和参数**，组件随插件版本变化。
+平台没有内置版本管理，flow 和结果就是普通文件，怎么放由你按任务判断：
 
-### 3. 建/改 flow：GET 全文 → 改 JSON → POST 整文件
+- **默认原地改**：小改动、跑完就能验证、不需要事后对比 → `get` 出来改完 `put` 回原路径，结果文件原地覆盖。
+- **要留对比就另起文件名**：比较几轮优化的结果、可能回退、或要让用户事后复看 → `get` 后 `put` 到新路径（如 `flows/demo.2.flow`），结果也另起名（如 `result.2.csv`），别覆盖上一轮。
 
-**没有节点级 patch 接口。** 修改必须整文件覆盖：
+## 组件不够用时（建议，不是规则）
 
-```bash
-# 读全文
-curl -s "http://127.0.0.1:51234/api/file?path=flows/demo.flow"
+平台自带的组件（`std` / `fileio` / `table` / `core` 等）覆盖常用、标准的能力，不是全能。如果发现必须靠多个节点来回拼、给节点塞不合适的参数、或者跑完再补一步清洗，才勉强凑出想要的结果——那缺的通常是**组件**，不是流程；建议新写一个组件，而不是拿现有组件拼个「差不多」的。
 
-# 改完整体写回（新建也可）
-curl -s -X POST http://127.0.0.1:51234/api/file \
-  -H "Content-Type: application/json" \
-  -d '{"path": "flows/demo.flow", "text": "{\"name\": \"demo\", \"nodes\": []}"}'
-```
+反过来也别为一次性需求造插件：简单的、一次性的目标，现有节点能干净组合出来就照旧组合。写新组件落在项目内相对路径 `plugins/<PLUGIN_NAME>/`，按铁律用 `file.py` 写，下一次 `flow.py validate` / `run` 就会加载（不用 restart）；目录契约、四常量、组件类契约和最小骨架都在 `references/plugins.md`。具体要不要造，由你按「这个能力会不会被重复用到」来判断。
 
-要点：
+## 插件
 
-- 先 `GET` 再改，**保留你不理解的字段**（尤其顶层 `addition` 是编辑器私有布局块，原样带回去）。
-- 改前先 `GET /api/stat?path=...` 记下**旧** `mtime_ns`；提交前再 stat 一次，与旧值比对——**一致才写**，不一致说明被编辑器/别的客户端改过，**重新读一遍再改**。`POST /api/file` 返回的 `mtime_ns` 是本次写入后的新版本，留作下一次比对的基准。
-- 父目录不存在先 `POST /api/mkdir`。
-- 路径只能是项目根内的正斜杠相对路径；`..`、盘符、绝对路径会被拒（业务失败）。
-- 不知道怎么写时，用本 skill 目录下 `flows/` 里的三个样例当模板（`minimal.flow`、`two_nodes.flow`、`with_addition.flow`）。
+插件是插件根下的子目录 `plugins/<PLUGIN_NAME>/`：必须有 `__init__.py` 与 `components.py`；`components.py` 导出 `PLUGIN_NAME`（**必须等于目录名**）、`PLUGIN_VERSION`（形如 `1.0`）、`PLUGIN_TITLE`、非空 `COMPONENTS` 列表；组件继承 `engine.api.Component`，实现三个 schema 方法与 `invoke`。
 
-### 4. 校验
-
-```bash
-curl -s -X POST http://127.0.0.1:51234/api/validate \
-  -H "Content-Type: application/json" \
-  -d '{"workflow": {"name": "demo", "nodes": [{"id": "load", "plugin": "fileio", "component": "LoadCSV", "config": {"path": "data.csv"}}]}}'
-```
-
-成功：
-
-```json
-{"ok": true, "errors": [], "warnings": ["节点 load 是孤立节点（既没有输入也没有下游）"], "order": ["load"]}
-```
-
-（单节点示例必然带这条孤立节点警告，不影响 `ok`；两节点连起来跑就没有。）
-
-失败时 `ok:false` 且 `errors` 是**全量**错误列表（不是遇到第一个就停），逐条改完再验：
-
-```json
-{"ok": false, "errors": ["nodes[0]（x）: 组件 nope.Nope 不存在"], "warnings": [], "order": []}
-```
-
-`order` 是引擎拓扑排序后的执行顺序；`warnings` 不影响 `ok`（孤立节点只是提示）。
-
-### 5. 执行，插件改动后重启
-
-**首选 `/api/run`**：同步返回每个节点的耗时与输出预览。
-
-```bash
-curl -s -X POST http://127.0.0.1:51234/api/run \
-  -H "Content-Type: application/json" \
-  -d '{"workflow": {"name": "demo", "nodes": [{"id": "load", "plugin": "fileio", "component": "LoadCSV", "config": {"path": "data.csv"}}]}}'
-```
-
-```json
-{"ok": true, "errors": [], "warnings": ["节点 load 是孤立节点（既没有输入也没有下游）"], "order": ["load"],
- "nodes": [{"id": "load", "component": "fileio.LoadCSV", "ms": 960.04,
-            "outputs": {"table": "DataFrame 2 行 × 2 列 ['a', 'b']\n   a  b\n0  1  2\n1  3  4"},
-            "error": null}]}
-```
-
-- `outputs` 是**预览字符串**，不是原始对象；要完整结果让流程末尾用 `SaveCSV`/`SaveExcel` 落盘，再 `GET /api/file` 读。
-- `ok:false` 时看 `errors[0]` 与失败节点的 `nodes[].error`。
-- 没有取消接口：`/api/run` 会一直同步到你全部节点跑完。
-
-**插件目录变了必须重启**：launcher 只在项目子进程**启动时**加载一次插件，**不能热加载**。第三方插件 = 解压成**同名目录**（目录名必须等于 `PLUGIN_NAME`）放进 `plugins/`；改完目录里的代码同样要 restart 才生效：
-
-```bash
-curl -s -X POST http://127.0.0.1:8765/api/projects/restart \
-  -H "Content-Type: application/json" \
-  -d '{"root": "D:/work/demo"}'
-```
-
-端口不变、`pid` 变新。不重启就仍在跑旧插件。
-
-工作结束：
-
-```bash
-curl -s -X POST http://127.0.0.1:8765/api/projects/close \
-  -H "Content-Type: application/json" -d '{"root": "D:/work/demo"}'
-```
-
-## 从 schema 造 config、从类型接线（速记）
-
-- `config` 按 `config_schema` 填：`required` 且无 `default` 的必须给；有 `default` 的可省略（引擎补默认值，不回写文件）；参数的 `type`/`choices`/`min`/`max` 必须满足。
-- `inputs` 形状是 `{入端口: {"from": 上游节点id, "port": 上游输出端口}}`；类型必须**完整标识相等**（`std_1.0@table`），显示短名 `std@table` 不能用来判断。
-- `required: true` 的输入必须接；连线不能成环。
-- 字符串参数里的 `${NAME}` 由组件自己展开，只有描述里写明"支持 ${变量}"的才有效；`env` 里定义变量。
-
-细节与全部真实报错见 `references/flows.md`。
-
-## 调试 WebSocket（只在需要逐步看时用）
-
-`/api/run` 是一次性批量执行；交互式调试走 `/api/debug/start` 起的 WebSocket：
-
-- 五条命令：`state` / `inspect` / `run_node` / `continue` / `stop`。
-- 五种推送：`ack` / `state` / `log` / `error` / `inspect`。
-- 执行类命令一次只能一条，在跑时再发会得到 `{"type":"error","message":"正在执行"}`。
-
-协议细节见 `references/api.md` 第 4 节。**批量任务不要用调试接口**。
-
-## 错误处理口径
-
-两类失败，判断顺序固定：
-
-1. **HTTP 4xx/5xx**：请求不合法（`400`）、Host/Origin 不对（`403`）、路由不存在（`404`）、体积超限（`413`）、服务内部错（`500`）。
-2. **HTTP 200 + `ok:false`**：业务失败——校验不通过、节点执行失败、路径越界、项目未运行、调试会话不存在。
-
-```python
-if status != 200:
-    raise StudioError(f"HTTP {status}")        # 501 等可能是 HTML，先别 json.loads
-if not (isinstance(body, dict) and body.get("ok")):
-    errors = body.get("errors") if isinstance(body, dict) else None
-    raise StudioError(errors or ["ok=false"])
-```
-
-`errors` 是字符串数组，第一条通常就是根因；校验错误可能有多条。全部真实文案见 `references/errors.md`。
+- **项目插件**（项目内相对路径 `plugins/<PLUGIN_NAME>/`）是项目内文件：装、改、删、改名一律用 `file.py mkdir` / `write` / `rename` / `delete` 把文件写进项目，**不要**用本地文件工具、也不要自己写脚本直接操作磁盘——插件代码也不例外。写完/改完，下一次校验或执行会重扫插件根；要让 `plugin.py list` / `project.py info` 的快照更新再 restart。
+- **全局插件**（引擎自带的 `plugins/`）是引擎侧安装目录，脚本没有对应接口：只能由**用户/宿主**安装，**不要**试图用接口或本地工具去改它。
+- 改完插件**不用** restart：每次 `flow.py validate` / `run` 都起新进程、从磁盘重扫插件根，下一次调用就用新代码（新建 `plugins/<PLUGIN_NAME>/` 也一样）。`plugin.py list`、`project.py info`、前端配置表单看的是项目服务启动时的快照，要更新才 restart。
+- 例外：项目服务**启动时**就加载失败（同名冲突、schema 不合法）时，`validate` / `run` 会直接回加载错误，必须先修好文件再 `project.py restart`。
+- 坏插件 / 缺 `components.py` 只进 `project.py info` 的 `skipped`（带原因），不报错；修好或删掉后，下一次校验/执行即重新加载，`info` 的 `skipped` 要 restart 才更新。
+- 目录契约、最小可跑骨架、安装路径见 `references/plugins.md`。
 
 ## 什么时候读哪份
 
 | 需要什么 | 读 |
 |---|---|
-| 某个接口的字段、真实请求/响应、状态码、CLI、WS 协议 | `references/api.md` |
-| 怎么拼 `config`、怎么接 `inputs`、`env`/`addition`、校验错误怎么改 | `references/flows.md` |
-| 报错了怎么定位、错误文案对照、排查顺序 | `references/errors.md` |
-| 一套能跑的客户端/端到端示例 | `examples/client.py`、`examples/e2e.py` |
-| 可直接当模板的 flow | `flows/minimal.flow`、`flows/two_nodes.flow`、`flows/with_addition.flow` |
+| 写插件、插件目录、安装路径、skipped 定位 | `references/plugins.md` |
+| flow 字段、config/inputs、改节点、校验错误怎么改 | `references/flows.md` |
+| 错误文案对照与排查顺序 | `references/errors.md` |
+| 脚本没覆盖的路由、状态码、CLI、调试 WS 的底层协议 | `references/api.md` |
+| 可直接当模板的 flow | `flows/*.flow` |
 
-## 能力边界（细节见 references）
+## 铁律
 
-- **没有节点级 patch**：改 flow 只能 GET 全文 → 改 JSON → POST 整文件。
-- **没有取消接口**：`/api/run` 同步跑完；要逐步控制改用调试 WebSocket。
-- **文件操作有边界**：`delete` 删文件或空目录（目录非空回 `ok:false`）；读不了二进制与 >1 MiB；`tree` 只列一层。
-- **没有创建项目根目录的接口**：目录必须由用户或宿主准备好。
-- 完整清单：`references/api.md` §5；安全与禁区：`references/errors.md` §7。
-
-## 安装
-
-1. 把 `docs/skill/` 整个目录复制到你的智能体 skill 目录。
-2. **把目录重命名为 `workflow-studio/`**——规范加载器要求目录名与 frontmatter 的 `name` 一致，本包 `name` 是 `workflow-studio`。
-3. 装好后结构：`workflow-studio/SKILL.md` + `references/` + `examples/` + `flows/`。
-
-自检（进到 `workflow-studio/` 目录里跑）：
-
-```bash
-python examples/e2e.py --launcher http://127.0.0.1:8765
-```
-
-它会在临时目录里建项目，依次走完打开→插件→建 flow→校验→执行→重启→关闭并断言，最后打印 `OK`。
+1. **只走脚本，不直接读写项目文件**：项目内文件（**包括 `plugins/` 里的插件代码**）一律用 `file.py` 写入，不要用本地文件工具改项目目录；读本地文件只用于 `--from` / stdin 上传，不能当 TARGET。
+2. **不要自己拼 HTTP 请求或猜端口**：launcher 与项目服务地址都由脚本处理。
+3. **插件代码改动会重扫**：下一次 `flow.py validate` / `run` 就用新代码，不用 restart；只有看新 schema / `skipped` / 计数快照才 restart。
+4. **项目用 ID 寻址，不要自己 open/close**：项目由宿主/前端管理；`list` 里没有的 ID 就问用户/宿主，不要猜、也不要自己起项目。

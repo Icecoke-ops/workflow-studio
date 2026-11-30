@@ -116,6 +116,8 @@
     font-family: Consolas, "Courier New", monospace;
   }
   .project-port { flex: none; font-family: Consolas, "Courier New", monospace; }
+  /* 项目 ID：close/restart 与脚本的唯一寻址方式，点一下整串选中方便复述 */
+  .project-id { flex: none; font-family: Consolas, "Courier New", monospace; user-select: all; }
   .project-actions { flex: none; display: flex; gap: 6px; }
 
   .empty {
@@ -486,6 +488,9 @@
     root.title = project.root
     meta.appendChild(root)
     meta.appendChild(el('span', 'project-port', ':' + project.port))
+    var id = el('span', 'project-id', project.id)
+    id.title = '项目 ID：关闭、重启和智能体脚本都按它寻址'
+    meta.appendChild(id)
     info.appendChild(meta)
     row.appendChild(info)
 
@@ -521,7 +526,7 @@
   function runProjectAction(project, label, path, doneText) {
     if (state.busy[project.root]) return
     setBusy(project.root, label)
-    return post(path, { root: project.root }).then(function (payload) {
+    return post(path, { id: project.id }).then(function (payload) {
       setBusy(project.root, '')
       if (!payload.ok) {
         reportErrors(payload)
@@ -686,6 +691,8 @@
   }
 
   // ---- ?close=<root> ----------------------------------------------------
+  // 关闭接口只认 6 位 id，而工作台的 /api/project 里没有 id（只有 root），
+  // 所以先用项目列表把 root 换成 id——列表接口是 id 的唯一来源。
 
   function handleCloseQuery() {
     var params = new URLSearchParams(window.location.search)
@@ -700,15 +707,28 @@
       // file:// 等场景改不了地址栏，不影响关闭动作
     }
 
-    // 落地页的关闭动作能被任意页面用导航触发（?close=<root>），必须经用户确认才真的关
-    if (!window.confirm('关闭项目 ' + root + '？该项目里未保存的改动会丢失。')) return Promise.resolve()
-
-    return post('/api/projects/close', { root: root }).then(function (payload) {
+    return api('/api/projects').then(function (payload) {
       if (!payload.ok) {
         reportErrors(payload)
         return
       }
-      message('success', '已关闭项目')
+      var project = (payload.projects || []).filter(function (item) {
+        return item.root === root
+      })[0]
+      if (!project) {
+        message('error', '项目不在运行列表中：' + root)
+        return
+      }
+      // 落地页的关闭动作能被任意页面用导航触发（?close=<root>），必须经用户确认才真的关
+      if (!window.confirm('关闭项目 ' + project.root + '？该项目里未保存的改动会丢失。')) return
+
+      return post('/api/projects/close', { id: project.id }).then(function (result) {
+        if (!result.ok) {
+          reportErrors(result)
+          return
+        }
+        message('success', '已关闭项目')
+      })
     })
   }
 

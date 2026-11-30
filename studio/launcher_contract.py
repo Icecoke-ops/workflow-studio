@@ -11,7 +11,11 @@ launcher 是固定端口的独立服务，只管三件事：管理项目进程�
 3. 校验不通过抛 :class:`LauncherError`——宁可 500 也不要返回畸形数据。
 """
 
+import re
 from abc import ABC, abstractmethod
+
+# 项目对外寻址：6 位大小写字母，仅在当前 launcher 打开集合内唯一
+_ID = re.compile(r"[A-Za-z]{6}")
 
 
 class LauncherError(Exception):
@@ -34,12 +38,12 @@ class LauncherApi(ABC):
         """打开项目：同一目录复用已运行实例，否则起子进程。"""
 
     @abstractmethod
-    def close_project(self, root) -> dict:
-        """关闭项目：优雅结束对应的子进程。"""
+    def close_project(self, project_id) -> dict:
+        """关闭项目：按 6 位 id 结束对应的子进程。"""
 
     @abstractmethod
-    def restart_project(self, root) -> dict:
-        """重启项目：同一端口起新子进程，让插件重新加载。"""
+    def restart_project(self, project_id) -> dict:
+        """重启项目：按 6 位 id 在同一端口起新子进程，让插件重新加载。"""
 
     @abstractmethod
     def dirs(self, path) -> dict:
@@ -74,6 +78,9 @@ def _expect_ok(payload, what):
 
 def _check_project(entry):
     _expect_dict(entry, "launcher.project")
+    project_id = entry.get("id")
+    if not isinstance(project_id, str) or not _ID.fullmatch(project_id):
+        _fail("launcher.project.id 必须是 6 位大小写字母")
     for key in ("root", "name", "url"):
         if not isinstance(entry.get(key), str) or not entry[key]:
             _fail(f"launcher.project.{key} 必须是非空字符串")

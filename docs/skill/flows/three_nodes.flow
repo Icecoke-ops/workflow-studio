@@ -1,0 +1,43 @@
+{
+  "name": "三节点：读取 CSV 选列另存",
+  "nodes": [
+    {
+      "id": "load",
+      "plugin": "fileio",
+      "component": "LoadCSV",
+      "config": {
+        "path": "data.csv"
+      }
+    },
+    {
+      "id": "select",
+      "plugin": "table",
+      "component": "SelectColumns",
+      "config": {
+        "columns": [
+          "a"
+        ]
+      },
+      "inputs": {
+        "data": {
+          "from": "load",
+          "port": "table"
+        }
+      }
+    },
+    {
+      "id": "save",
+      "plugin": "fileio",
+      "component": "SaveCSV",
+      "config": {
+        "path": "result.csv"
+      },
+      "inputs": {
+        "data": {
+          "from": "select",
+          "port": "table"
+        }
+      }
+    }
+  ]
+}

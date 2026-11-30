@@ -8,6 +8,7 @@
 import inspect
 import io
 import os
+import re
 import sys
 import tempfile
 from contextlib import redirect_stderr
@@ -52,6 +53,27 @@ def load_only(plugin_dir):
     plugin_dir = Path(plugin_dir)
     add_all_to_sys_path([plugin_dir.parent])
     return load_plugin(plugin_dir, {})
+
+
+_DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/]")
+
+
+def check_conflict_text(exc, package, roots, mode="宽容模式"):
+    """同名冲突文案只许有插件名，不许带宿主机路径。
+
+    这条消息会经 ``load_errors`` 进 API 的 errors，带绝对路径等于把宿主机
+    目录结构暴露给客户端。``roots`` 里每个临时根都不许出现在文案里。
+    """
+    text = str(exc)
+    check("插件名重复" in text, f"{mode} 冲突文案应含「插件名重复」：{text!r}")
+    check(package in text, f"{mode} 冲突文案应含插件名 {package}：{text!r}")
+    check(not _DRIVE_PATH.search(text), f"{mode} 冲突文案不能含盘符路径：{text!r}")
+    check("\\\\" not in text, f"{mode} 冲突文案不能含 UNC 前缀：{text!r}")
+    for root in roots:
+        check(
+            str(Path(root).resolve()) not in text,
+            f"{mode} 冲突文案不能含测试临时根 {Path(root)!s}：{text!r}",
+        )
 
 
 # 坏插件样板：能 import 但缺 PLUGIN_NAME，加载期校验必炸。
@@ -281,9 +303,10 @@ def case_duplicate_plugin_name():
         write_plugin(second_dir, "ldp12", plugin_files("ldp12"))
         registry = Registry()
         registry.load(first_dir)
-        expect_raises(
+        exc = expect_raises(
             PluginLoadError, lambda: registry.load(second_dir), "插件名重复"
         )
+        check_conflict_text(exc, "ldp12", [root, first_dir, second_dir])
 
 
 def case_multiple_plugins_dirs():
@@ -333,9 +356,10 @@ def case_duplicate_plugin_across_dirs():
         dir_b.mkdir()
         write_plugin(dir_a, "ldp33", plugin_files("ldp33"))
         write_plugin(dir_b, "ldp33", plugin_files("ldp33"))
-        expect_raises(
+        exc = expect_raises(
             PluginLoadError, lambda: Registry().load(dir_a, dir_b), "插件名重复"
         )
+        check_conflict_text(exc, "ldp33", [root, dir_a, dir_b])
 
 
 def case_duplicate_plugin_name_after_broken_root():
@@ -360,14 +384,8 @@ def case_duplicate_plugin_name_after_broken_root():
                 lambda strict=strict: Registry().load(dir_a, dir_b, strict=strict),
                 "插件名重复",
             )
-            text = str(exc)
-            check(
-                str(first.resolve()) in text,
-                f"strict={strict} 文案应含第一个插件目录的绝对路径：{text!r}",
-            )
-            check(
-                str(second.resolve()) in text,
-                f"strict={strict} 文案应含第二个插件目录的绝对路径：{text!r}",
+            check_conflict_text(
+                exc, "ldp47", [root, first, second], f"strict={strict}"
             )
 
 
@@ -394,14 +412,8 @@ def case_duplicate_plugin_name_after_broken_structure():
                 lambda strict=strict: Registry().load(dir_a, dir_b, strict=strict),
                 "插件名重复",
             )
-            text = str(exc)
-            check(
-                str(first.resolve()) in text,
-                f"strict={strict} 文案应含第一个插件目录的绝对路径：{text!r}",
-            )
-            check(
-                str(second.resolve()) in text,
-                f"strict={strict} 文案应含第二个插件目录的绝对路径：{text!r}",
+            check_conflict_text(
+                exc, "ldp48", [root, first, second], f"strict={strict}"
             )
 
 
@@ -1027,7 +1039,7 @@ def case_tolerant_failed_plugin_purged():
 
 
 def case_tolerant_plugin_name_conflict_is_hard_error():
-    """宽容模式也不吞同名插件：PluginNameConflict 文案带两个目录的绝对路径。"""
+    """宽容模式也不吞同名插件：仍是 PluginNameConflict，文案只带插件名、不带路径。"""
     with tempfile.TemporaryDirectory(prefix="engine_loader_test_") as tmp:
         root = Path(tmp)
         dir_a = root / "a"
@@ -1041,9 +1053,40 @@ def case_tolerant_plugin_name_conflict_is_hard_error():
             lambda: Registry().load(dir_a, dir_b, strict=False),
             "插件名重复",
         )
-        text = str(exc)
-        check(str(first.resolve()) in text, f"文案应含第一个插件目录的绝对路径：{text!r}")
-        check(str(second.resolve()) in text, f"文案应含第二个插件目录的绝对路径：{text!r}")
+        check_conflict_text(exc, "ldp41", [root, first, second])
+
+
+def case_name_conflict_message_has_no_path():
+    """冲突文案不许带宿主机路径：它会经 load_errors 进 API 的 errors。
+
+    三条触发路径都覆盖：Registry 跨根预检查（宽容 / 严格）与 loader 单插件入口。
+    """
+    with tempfile.TemporaryDirectory(prefix="engine_loader_test_") as tmp:
+        root = Path(tmp)
+        dir_a = root / "a"
+        dir_b = root / "b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        package = "ldp53"
+        first = write_plugin(dir_a, package, plugin_files(package))
+        second = write_plugin(dir_b, package, plugin_files(package))
+        roots = [Path(tempfile.gettempdir()), root, dir_a, dir_b, first, second]
+
+        for strict in (False, True):
+            exc = expect_raises(
+                PluginNameConflict,
+                lambda strict=strict: Registry().load(dir_a, dir_b, strict=strict),
+                "插件名重复",
+            )
+            check_conflict_text(exc, package, roots, f"strict={strict}")
+
+        add_all_to_sys_path([dir_a])
+        exc = expect_raises(
+            PluginNameConflict,
+            lambda: load_plugin(first, {package}),
+            "插件名重复",
+        )
+        check_conflict_text(exc, package, roots, "loader 入口")
 
 
 def case_strict_hard_errors_without_skips():
@@ -1075,6 +1118,7 @@ def case_strict_hard_errors_without_skips():
             isinstance(exc, PluginLoadError),
             f"PluginNameConflict 应是 PluginLoadError 子类：{type(exc)}",
         )
+        check_conflict_text(exc, "ldp43", [root, dir_a, dir_b], "strict=True")
 
 
 def case_tolerant_keeps_schema_errors():
@@ -1171,6 +1215,7 @@ CASES = [
     ("改目录内容后重载生效", case_reload_modified_dir),
     ("宽容模式：失败插件清掉 sys.modules 残留", case_tolerant_failed_plugin_purged),
     ("宽容模式：同名插件仍是硬错误", case_tolerant_plugin_name_conflict_is_hard_error),
+    ("同名冲突文案不含任何宿主机路径", case_name_conflict_message_has_no_path),
     ("严格模式：硬错误且 skipped 为空", case_strict_hard_errors_without_skips),
     ("宽容模式：schema 错误不吞且不进 skipped", case_tolerant_keeps_schema_errors),
     ("默认参数是严格模式", case_default_load_is_strict),

@@ -829,6 +829,7 @@ async function doRun() {
       warnings: [],
       order: [],
       nodes: [],
+      resources: null,
       failedIds: [],
     }
   } finally {

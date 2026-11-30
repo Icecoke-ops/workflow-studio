@@ -230,19 +230,20 @@ def _collect_types(package):
     return types
 
 
+def name_conflict_message(package):
+    """同名插件的统一文案。
+
+    不带任何路径：这条消息会经 load_errors 出现在 API 的 errors 里，
+    带绝对路径等于把宿主机目录结构暴露给客户端。
+    """
+    return f"插件名重复：{package}（多个插件根里存在同名插件目录，请改名或删除其一）"
+
+
 def load_plugin(plugin_dir, loaded_names):
     """导入并校验一个插件目录；插件根必须已挂上 sys.path（Registry.load 负责挂）。"""
     package = plugin_dir.name
     if package in loaded_names:
-        previous = loaded_names.get(package)
-        source = getattr(previous, "source", "")
-        if not source or source.startswith("<"):
-            source = "已加载的插件"
-        else:
-            source = str(Path(source).resolve())
-        raise PluginNameConflict(
-            f"插件名重复：{package}（{source} 与 {Path(plugin_dir).resolve()}）"
-        )
+        raise PluginNameConflict(name_conflict_message(package))
 
     _check_requirements(plugin_dir, package)
     module = _import_components(package)

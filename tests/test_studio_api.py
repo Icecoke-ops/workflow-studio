@@ -41,6 +41,7 @@ from studio.contract import (  # noqa: E402
 )
 from studio.debug import DebugManager  # noqa: E402
 from studio.project import Project, ProjectError  # noqa: E402
+from studio.runner import EngineRunner  # noqa: E402
 from studio.server import EngineService, StudioServer  # noqa: E402
 from websockets.sync.client import connect as ws_connect  # noqa: E402
 
@@ -50,9 +51,11 @@ from _harness import (  # noqa: E402
     expect_raises,
     free_port,
     http_raw,
+    plugin_source,
     port_open,
     wait_pid_gone,
     wait_port_closed,
+    write_plugin,
     write_zip,
 )
 
@@ -68,6 +71,65 @@ def check(condition, message):
     if not condition:
         raise AssertionError(message)
     print(f"[OK] {message}")
+
+
+def check_run_resources(body, label):
+    """run 顶层 resources 必须出现；值可为 null（拿不到用量）或合法对象。"""
+    check("resources" in body, f"{label}：run 响应必须有顶层 resources 键")
+    resources = body.get("resources")
+    if resources is None:
+        print(f"[OK] {label}：resources 为 null（拿不到用量的降级路径）")
+        return
+    check(isinstance(resources, dict), f"{label}：resources 必须是对象：{resources!r}")
+    pid = resources.get("pid")
+    check(
+        isinstance(pid, int) and not isinstance(pid, bool) and pid > 0,
+        f"{label}：resources.pid 必须是正整数：{resources!r}",
+    )
+    cpu_ms = resources.get("cpu_ms")
+    check(
+        isinstance(cpu_ms, int) and not isinstance(cpu_ms, bool) and cpu_ms >= 0,
+        f"{label}：resources.cpu_ms 必须是非负整数（整数毫秒）：{resources!r}",
+    )
+    peak = resources.get("peak_rss_mb")
+    check(
+        isinstance(peak, (int, float)) and not isinstance(peak, bool) and peak >= 0,
+        f"{label}：resources.peak_rss_mb 必须是非负数：{resources!r}",
+    )
+
+
+def env_reader_source():
+    """读环境变量的临时插件组件：把 STUDIO_ENV_TEST 写进工作目录文件。"""
+    return plugin_source(
+        "envreader",
+        class_name="EnvReader",
+        extra="import os",
+        config_body='return {"path": {"type": "string", "default": "env_seen.txt"}}',
+        init_body='self.path = config.get("path", "env_seen.txt")',
+        invoke_body=(
+            'with open(self.path, "w", encoding="utf-8") as handle:\n'
+            '            handle.write(os.environ.get("STUDIO_ENV_TEST", ""))\n'
+            "        return {}"
+        ),
+    )
+
+
+def env_reader_workflow(name, path, env=None):
+    raw = {
+        "name": name,
+        "nodes": [
+            {
+                "id": "r",
+                "plugin": "envreader",
+                "component": "EnvReader",
+                "config": {"path": path},
+                "inputs": {},
+            }
+        ],
+    }
+    if env is not None:
+        raw["env"] = env
+    return raw
 
 
 def wait_health(base, timeout=10.0):
@@ -163,7 +225,19 @@ def main():
     try:
         registry = Registry().load(DEFAULT_DIR, strict=False)
 
-        service = EngineService(registry, project=Project(workspace))
+        env_plugin_root = temp / "env_plugins"
+        write_plugin(
+            env_plugin_root,
+            "envreader",
+            {"__init__.py": "", "components.py": env_reader_source()},
+        )
+        service = EngineService(
+            registry,
+            project=Project(workspace),
+            runner=EngineRunner(
+                str(workspace), extra_args=["--plugins-dir", str(env_plugin_root)]
+            ),
+        )
         check(isinstance(service, ApiService), "服务实例是 ApiService 的子类")
 
         web = temp / "web"
@@ -295,6 +369,7 @@ def main():
         status, _, body = api.json("/api/run", {"workflow": raw})
         check(status == 200 and body["ok"] is True and body["errors"] == [], "run 执行成功")
         check(check_run(body) == body, "run 成功响应通过 check_run")
+        check_run_resources(body, "run 成功")
         nodes = body["nodes"]
         check(
             [n["id"] for n in nodes] == ["n1", "n2", "n3", "n4", "n5", "n6", "n7"],
@@ -337,6 +412,7 @@ def main():
                 status == 200 and body["ok"] is True,
                 f"带 addition（{label}）的 run 应通过：{body.get('errors')}",
             )
+            check_run_resources(body, f"带 addition（{label}）的 run")
 
         # 6) 执行期异常：200 + ok:false，已完成的节点照常返回
         broken = json.loads(json.dumps(raw))
@@ -345,6 +421,7 @@ def main():
         check(status == 200 and body["ok"] is False, "执行期异常返回 200 + ok:false")
         check(bool(body["errors"]), "执行失败时 errors 非空")
         check(check_run(body) == body, "run 失败响应通过 check_run")
+        check_run_resources(body, "run 执行期失败")
         joined = " | ".join(body["errors"])
         check("n6" in joined and "列不存在" in joined, f"错误信息带节点与原因：{joined}")
         by_id = {n["id"]: n for n in body["nodes"]}
@@ -357,32 +434,43 @@ def main():
         check(by_id["n5"]["outputs"]["predictions"], "n5 结果保留")
         check(by_id["n6"]["error"] is not None, "n6 标记失败原因")
 
-        # 7) 环境变量不残留：第一次带 env，第二次不带，运行期各读一次
-        os.environ["STUDIO_ENV_TEST"] = "before"
-        original_run = server_module.run
-        seen = []
-
-        def spy_run(workflow_obj, registry, on_node_done=None):
-            seen.append(os.environ.get("STUDIO_ENV_TEST"))
-            check(re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", os.environ.get("run_id") or ""), f"Studio run_id 格式正确：{os.environ.get('run_id')!r}")
-            return original_run(workflow_obj, registry, on_node_done)
-
-        server_module.run = spy_run
-        try:
-            with_env = json.loads(json.dumps(raw))
-            with_env["env"] = {"STUDIO_ENV_TEST": "one"}
-            status, _, body = api.json("/api/run", {"workflow": with_env})
-            check(status == 200 and body["ok"] is True, "带 env 的 run 成功")
-            status, _, body = api.json("/api/run", {"workflow": raw})
-            check(status == 200 and body["ok"] is True, "不带 env 的 run 成功")
-            check(seen == ["one", "before"], f"两次运行期环境 = {seen}")
-            check(
-                os.environ.get("STUDIO_ENV_TEST") == "before",
-                "run 结束后环境变量还原到运行前的值",
-            )
-        finally:
-            server_module.run = original_run
-            del os.environ["STUDIO_ENV_TEST"]
+        # 7) 环境变量只进子进程：A 带 env，B 不带；父进程环境不被污染
+        for key in ("STUDIO_ENV_TEST", "workflow", "run_id"):
+            os.environ.pop(key, None)
+        with_env = env_reader_workflow(
+            "env-a", "env_a.txt", {"STUDIO_ENV_TEST": "one"}
+        )
+        without_env = env_reader_workflow("env-b", "env_b.txt")
+        status, _, body = api.json("/api/run", {"workflow": with_env})
+        check(
+            status == 200 and body["ok"] is True,
+            f"带 env 的 run 成功：{body.get('errors')}",
+        )
+        check_run_resources(body, "带 env 的 run")
+        check(
+            (workspace / "env_a.txt").read_text(encoding="utf-8") == "one",
+            "带 env 的 run 在子进程里读到 STUDIO_ENV_TEST=one",
+        )
+        status, _, body = api.json("/api/run", {"workflow": without_env})
+        check(
+            status == 200 and body["ok"] is True,
+            f"不带 env 的 run 成功：{body.get('errors')}",
+        )
+        check_run_resources(body, "不带 env 的 run")
+        check(
+            (workspace / "env_b.txt").read_text(encoding="utf-8") == "",
+            "不带 env 的 run 不继承上一次工作流的 env",
+        )
+        check(
+            all(
+                key not in os.environ
+                for key in ("STUDIO_ENV_TEST", "workflow", "run_id")
+            ),
+            "父进程环境不应被 run 污染："
+            f"STUDIO_ENV_TEST={os.environ.get('STUDIO_ENV_TEST')!r} "
+            f"workflow={os.environ.get('workflow')!r} "
+            f"run_id={os.environ.get('run_id')!r}",
+        )
 
         # 8) web 目录为空时 GET / 给提示页
         status, content_type, body = api.call("/")
@@ -1015,6 +1103,7 @@ def main():
                 status == 200 and body.get("ok") is True,
                 f"启动目录 Studio 的 /api/run 成功：{body.get('errors')}",
             )
+            check_run_resources(body, "启动目录 Studio run")
             run_content = body["nodes"][0]["outputs"]["content"]
             check(marker in run_content, f"/api/run 读到启动目录的文件：{run_content}")
 
@@ -1670,11 +1759,17 @@ def main():
                 f"冲突时 project ok:false：{joined}",
             )
             check("插件名重复" in joined, f"错误含插件名重复：{joined}")
+            check("core" in joined, f"错误含插件名：{joined}")
             check(
-                str((DEFAULT_DIR / "core").resolve()) in joined
-                and str((conflict_project / "plugins" / "core").resolve()) in joined,
-                f"错误含两个绝对路径：{joined}",
+                not re.search(r"[A-Za-z]:[\\/]", joined),
+                f"冲突文案不能含盘符路径：{joined}",
             )
+            check("\\\\" not in joined, f"冲突文案不能含 UNC 前缀：{joined}")
+            for path in (DEFAULT_DIR / "core", conflict_project / "plugins" / "core"):
+                check(
+                    str(path.resolve()) not in joined,
+                    f"冲突文案不能含宿主机路径 {path}：{joined}",
+                )
             status, _, body = conflict_api.json("/api/validate", {"workflow": raw})
             check(status == 200 and body["ok"] is False, "冲突时 validate 回 ok:false")
             status, _, body = conflict_api.json("/api/tree?path=")
@@ -1724,6 +1819,7 @@ def main():
                 status == 200 and body["ok"] is True,
                 f"相对路径工作流成功：{body.get('errors')}",
             )
+            check_run_resources(body, "cwd 项目 run")
             check(
                 (cwd_project / out_name).is_file(),
                 "SaveCSV 相对路径落在项目根",

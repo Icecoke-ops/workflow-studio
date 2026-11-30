@@ -1,4 +1,4 @@
-"""环境变量：``engine.env`` 的解析/快照还原，以及插件用的 ``expand_env``。
+"""环境变量：``engine.env`` 的解析与 run_id，以及插件用的 ``expand_env``。
 
 直接运行：python tests/test_env.py
 """
@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from engine.api import expand_env
-from engine.env import parse_pairs, restore, snapshot
+from engine.env import parse_pairs
 
 from _harness import RUN_ID_RE, check, env_guard, expect_raises, run_cases
 
@@ -28,35 +28,6 @@ def case_parse_pairs_invalid():
         check(
             repr(bad) in str(exc),
             f"错误信息应指出非法项 {bad!r}，实际：{exc}",
-        )
-
-
-def case_snapshot_restore_full():
-    with env_guard():
-        os.environ["ENGINE_ENV_KEEP"] = "before"
-        os.environ["ENGINE_ENV_DROP"] = "keep"
-        os.environ.pop("ENGINE_ENV_NEW", None)
-        state = snapshot()
-        check(
-            state == dict(os.environ),
-            "snapshot 应是整份 os.environ 的快照",
-        )
-
-        os.environ.update({"ENGINE_ENV_KEEP": "after", "ENGINE_ENV_NEW": "created"})
-        os.environ.pop("ENGINE_ENV_DROP", None)
-
-        restore(state)
-        check(
-            os.environ.get("ENGINE_ENV_KEEP") == "before",
-            f"restore 应还原被改动的键，实际 {os.environ.get('ENGINE_ENV_KEEP')!r}",
-        )
-        check(
-            os.environ.get("ENGINE_ENV_DROP") == "keep",
-            f"restore 应还原被删掉的键，实际 {os.environ.get('ENGINE_ENV_DROP')!r}",
-        )
-        check(
-            "ENGINE_ENV_NEW" not in os.environ,
-            "restore 应清掉快照之后新增的键",
         )
 
 
@@ -111,7 +82,6 @@ def case_new_run_id_format():
 CASES = [
     ("parse_pairs 按第一个 = 切分", case_parse_pairs_split_on_first_equals),
     ("parse_pairs 非法项报错并指出是哪一项", case_parse_pairs_invalid),
-    ("snapshot/restore 全量还原（含新增与删除）", case_snapshot_restore_full),
     ("expand_env 展开单个变量", case_expand_env_one_var),
     ("expand_env 展开多个变量", case_expand_env_many_vars),
     ("expand_env 未定义变量报错含名字", case_expand_env_undefined),

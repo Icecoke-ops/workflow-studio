@@ -9,7 +9,7 @@
 ```text
 HTTP 状态码  ── 4xx/5xx ──▶ 请求本身有问题（参数、路径、Host、JSON）或服务内部错
              └─ 200 ─────▶ 请求合法；再看 body.ok
-body.ok=false（200）───────▶ 业务失败：校验不通过、执行失败、路径越界、项目未运行
+body.ok=false（200）───────▶ 业务失败：校验不通过、执行失败、路径越界、端口被占
 ```
 
 **只看状态码会把业务失败当成功。** 正确判断：
@@ -43,11 +43,7 @@ elif not body.get("ok"):  # 业务层
 
 `501` 是传输层直接回的 HTML 错误页，**不在 JSON 错误模型里**：先按状态码判断，不要对非 200 响应无条件 `json.loads`。需要操作文件就用文档里的方法（`/api/file` 只有 GET 与 POST）。
 
-**`目录不存在或不是目录：…` 的处置**：这是 launcher 打开项目（`POST /api/projects`）时的 `400`，说明项目根不存在。处理顺序：
-
-1. 把响应原文交给用户，请他提供或创建一个**已存在的**目录。
-2. 想自己找：先 `GET /api/fs/dirs` 浏览已存在目录，别猜路径。
-3. **不要**用 shell/本地命令去造目录——当前版本没有创建项目根目录的接口；你造出来的目录不受用户预期管理，也可能没有写权限。项目内子目录不受此限，用 `POST /api/mkdir`。
+**`目录不存在或不是目录：…` 的处置**：这是**宿主/前端**打开项目（`POST /api/projects`）时的 `400`，说明项目根不存在。智能体不负责打开项目：把原文交给用户/宿主处理，**不要**自己造目录，也不要调 `/api/fs/dirs` 找路径（那是宿主接口）。项目内子目录不受此限，用 `POST /api/mkdir`。
 
 **体积上限（413）**：上限按请求头里声明的 `Content-Length` 判断——项目服务 16 MiB、launcher 1 MiB。
 
@@ -70,15 +66,21 @@ elif not body.get("ok"):  # 业务层
 | `nodes[0]: 未知字段 ['position']` | 节点里放了编辑器字段 | 只留 `id/plugin/component/config/inputs` |
 | `nodes[0]（x）: 组件 nope.Nope 不存在` | `plugin`/`component` 拼错或插件没加载 | 回 `GET /api/plugins` 抄 `name` |
 | `nodes[1]（load）: id 重复` | 两个节点同 id | 换唯一 id |
+| `nodes[0]: id 必须是非空字符串` | 节点 `id` 缺失或为空 | 给每个节点一个唯一非空字符串 |
 | `nodes[0]（load）.config.path: 缺少必填参数（文件路径）` | `required` 且无 `default` 的参数没给 | 按 `config_schema` 补值 |
 | `nodes[0]（load）.config: 未知参数 ['bogus']` | `config` 里多写了 schema 没有的键 | 删掉或改用正确参数名 |
+| `nodes[0]（load）: config 必须是 JSON 对象` | `config` 写成了数组、字符串或 null | 写 `{}` 或整个省略 |
+| `nodes[0]（load）: inputs 必须是 JSON 对象` | `inputs` 写成了数组或字符串 | 写 `{}` 或整个省略 |
 | `env 变量名不合法：'1X'` | `env` 键不符合 `^[A-Za-z_][A-Za-z0-9_]*$` | 换合法名 |
 | `nodes（select）.inputs.data: 缺少必填输入（需要 std@table）` | 必填输入没接线 | 补 `inputs.data` |
 | `nodes（save）.inputs.data: 类型不匹配，来源输出 std@model，本端口需要 std@table` | 上游输出类型不在下游 `types` 里 | 换上游或换下游，比对完整类型标识 |
 | `nodes[0]（z）.inputs.nope: 组件没有这个输入端口（可用：无）` | 端口名拼错 | 照 `input_schema` 的键名 |
+| `nodes[0]（load）.inputs.data: 未知字段 ['source', 'target']` | 连接对象用了 React Flow 的字段名 | 只用 `{"from": 节点id, "port": 输出端口}` |
+| `nodes（select）.inputs.data: from 必须是非空字符串`（`port` 同） | 连接对象缺 `from`/`port` 或写成空串 | 两者都填非空字符串 |
+| `工作流存在未知字段 ['edges']` | 把连线写成了顶层 `edges` 数组 | `.flow` 没有 `edges`/`source`/`target`，连线只写在目标节点的 `inputs` |
 | `工作流存在环，这些节点无法排序：['a', 'b']` | 连线成环 | 断开一条边；只支持 DAG |
 
-校验**一次报全部错误**：一次 `validate` 的 `errors` 可能有好几条，按顺序改完再请求，不要一条一条试。（例外：某个节点自身没解析成功——例如 `id` 重复——时，它后面的组件/参数/端口检查会跳过，修完再验一次，见 `flows.md` 第 2 节。）
+校验**一次报全部错误**：一次 `validate` 的 `errors` 可能有好几条，按顺序改完再请求，不要一条一条试。（例外：某个节点自身没解析成功——例如 `id` 重复——时，它后面的组件/参数/端口检查会跳过，修完再验一次，见 `flows.md` 第 2 节。另外，只要已经存在字段/配置/端口类错误，环检测与 `order` 就整体跳过；修完必须再验一次，别把这一批的错误数当成全部。）
 
 ### 3.2 执行
 
@@ -115,14 +117,18 @@ elif not body.get("ok"):  # 业务层
 
 | 文案 | 场景 | 改法 |
 |---|---|---|
-| `项目未运行：D:\work\demo` | close/restart 传了没打开的项目 | 先 `POST /api/projects`；`root` 用绝对目录，不是 `url` |
-| `插件名重复：table（D:\workflow-studio\plugins\table 与 D:\work\demo\plugins\table）` | 全局与项目插件根（或两个 `-p` 目录）出现同名插件目录，加载硬报错：`/api/project` 回 `ok:false`、`errors` 带两个绝对路径，`health` 插件数归零，但文件接口照常可用 | 删掉或改名其中一个目录，再 `POST /api/projects/restart` |
-| `端口被占用，重启失败` | 旧进程端口没释放又被别人抢走 | 再试一次 restart；仍失败就 `POST /api/projects/close` 后重新 `POST /api/projects`（会分配新的随机端口；`restart` 没有换端口参数） |
+| `没有 id 为 ZZZZZZ 的项目` | close/restart 传的 ID 不存在（区分大小写），或项目已关 | 用 `project.py list` 抄当前 ID；不要猜 |
+| `请求体缺少 id 字符串` | close/restart 还传了旧的 `{"root": …}` | 改成 `{"id": "<6 位 ID>"}` |
+| `插件名重复：table（多个插件根里存在同名插件目录，请改名或删除其一）` | 全局与项目插件根（或两个 `-p` 目录）出现同名插件目录，加载硬报错：`/api/project` 回 `ok:false`、`health` 插件数归零，但文件接口照常可用；文案不带绝对路径 | 项目侧用 `file.py rename` / `delete` 处理（删插件目录前先删掉目录里的文件），全局侧由用户/宿主处理，再重启项目 |
+| `端口被占用，重启失败` | 旧进程端口没释放又被别人抢走 | 再试一次 restart；仍失败请宿主/前端 close 后重新打开（新项目会分配随机端口；`restart` 没有换端口参数） |
 | `未知调试会话：nope` | `debug/stop` 的 `session` 不对 | 用 `debug/start` 返回的 `session` |
 | `调试子进程提前退出（exit code 1）` | 工作流不合法，或钩子依赖缺失（例如没装 `websockets`——它在 import 阶段就报 `HookError` 退出，不会等到 10 秒） | 看 `errors` 后几条 stderr；先用 `/api/validate` 验一遍；缺依赖就装 `requirements.txt` |
 | `调试子进程 10 秒内没有写出端口文件` | 机器慢、插件加载慢，或端口文件写入失败 | 重试一次；看 stderr 尾部；确认系统临时目录可写、没有被安全软件拦截 |
 
-**插件根下的 `*.zip`（不是错误，也不进 `skipped`）**：引擎只扫插件根下的**子目录**，zip 与其它文件一律忽略、不报错、不出现在 `skipped` 里。装第三方插件：把 zip 解压成**同名目录**放进插件根（目录名必须等于 `PLUGIN_NAME`），再 `POST /api/projects/restart`；改目录里的代码同样只能 restart 生效（不能热加载）。进 `skipped` 的只有两类：没有 `components.py` 的子目录，以及宽容模式下加载失败的插件（缺依赖、缺 `__init__.py`、import 报错等，各带自己的原因）。
+> 项目插件（项目内相对路径 `plugins/`）的坏目录、坏代码只会进 `/api/project` 的 `skipped`，`health` 不归零；修好或删掉后，下一次 `validate` / `run` 就重新加载，`/api/project` 的快照要 restart 才更新。
+> 同名冲突才是上表「插件名重复」那条硬错误：项目服务启动时没加载成功，`validate` / `run` 会直接返回加载错误，所以修完必须 restart。插件目录结构与两种装法见 `references/plugins.md`。
+
+**插件根下的 `*.zip`（不是错误，也不进 `skipped`）**：引擎只扫插件根下的**子目录**，zip 与其它文件一律忽略、不报错、不出现在 `skipped` 里。zip 不是加载格式：**项目插件**要用 `scripts/file.py mkdir` + `write` 把文件逐个写进项目内相对路径 `plugins/<PLUGIN_NAME>/`（目录名必须等于 `PLUGIN_NAME`），写进项目即可，下一次 `validate` / `run` 会重扫；**全局插件**只能由用户/宿主安装，智能体不要动。改目录里的代码同理，下一次校验/执行即生效，不用 restart。进 `skipped` 的只有两类：没有 `components.py` 的子目录，以及宽容模式下加载失败的插件（缺依赖、缺 `__init__.py`、import 报错等，各带自己的原因）。
 
 ---
 
@@ -131,11 +137,10 @@ elif not body.get("ok"):  # 业务层
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `ConnectionRefusedError` | launcher 没起，或端口不对 | `python -m studio --port 8765`；确认端口 |
-| 项目服务连不上 | 项目已关闭或子进程崩了 | `GET /api/projects` 看是否还在；不在就重新 `POST /api/projects` |
-| launcher 起了但项目打不开 | 返回 `ok:false` + 子进程日志尾部 | 读 `errors[1:]`，通常是项目根不存在或插件加载失败 |
-| 请求超时 | `/api/run` 正在跑长任务（同步、无进度） | 等；不要重复提交（会排队） |
+| 项目服务连不上 | 项目已关闭或子进程崩了 | `project.py list` 看这个 ID 是否还在；不在就请用户/宿主重新打开（智能体不调用 `POST /api/projects`） |
+| launcher 起了但项目打不开 | 宿主打开项目时返回 `ok:false` + 子进程日志尾部 | 读 `errors[1:]`，通常是项目根不存在或插件加载失败；把原文交用户/宿主 |
+| 请求超时 | 自己给了 `--timeout`，或服务卡住 | 脚本 `run` 默认不限时；确实要限就调大 `--timeout`，不要重复提交 |
 | 每个响应后连接就关闭 | 服务按 HTTP/1.0 回包，没有 keep-alive，一次请求一条连接 | 正常现象：每次请求新建连接，不要复用 |
-| `/api/run` 跑得比 30 秒久 | `timeout=30` 只是该连接的 socket 读写超时，**不是任务超时** | 长任务照常等它跑完；不要按 30 秒去重试 |
 
 ---
 
@@ -170,12 +175,12 @@ elif not body.get("ok"):  # 业务层
 ## 6. 排查顺序（照这个走）
 
 1. `GET launcher /api/health` 通不通 → 不通先起 launcher。
-2. `GET launcher /api/projects` 里有没有目标项目 → 没有就 `POST /api/projects`。
+2. `GET launcher /api/projects` 里有没有这个项目 ID → 没有就请用户/宿主打开（智能体不调用 `POST /api/projects`，也不猜 ID）。
 3. `GET <project.url>/api/health` → `plugins` 为 0 说明插件加载失败，看 `/api/project` 的 `errors`。
-4. `GET /api/plugins` 里有没有你用的 `plugin` + `component` → 没有就是名字错或插件没进 `plugins/`。
+4. `GET /api/plugins` 里有没有你用的 `plugin` + `component` → 没有就是名字错，或插件没装进项目 `plugins/`（新装的先直接跑一次 `validate` / `run`；`/api/plugins` 是启动快照，要在这里看到需 restart）。
 5. `POST /api/validate` 拿全量错误 → 按第 3 节逐条改。
 6. 校验过了再 `POST /api/run`；节点失败看 `nodes[].error`。
-7. 改过 `plugins/<插件名>/` → `POST /api/projects/restart` 再试（否则仍是旧代码）。
+7. 改过项目 `plugins/<插件名>/`（经 `file.py` 写入）→ 直接再跑 `validate` / `run`（每次都会重扫）；只有看 `/api/plugins` 的新 schema 才 restart。
 
 ---
 

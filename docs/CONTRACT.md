@@ -40,10 +40,10 @@ plugins/
 
 `requirements.txt` 只检查依赖**是否已安装**。写了版本约束（如 `pandas>=2.0`）时引擎会在 stderr 提示「只检查是否安装，不校验版本」，不会因此拦住加载。
 
-同一个进程里重复加载同名插件 = **真正重载**：先清掉 `sys.modules` 里该插件包下的旧模块，并 `importlib.invalidate_caches()`（源目录的内容清单会被 FileFinder 缓存，不失效会读到旧文件），再重新导入。日常改动生效仍靠 Studio 的 restart（进程级重载）；进程内重载服务于测试与同目录反复 load。
+同一个进程里重复加载同名插件 = **真正重载**：先清掉 `sys.modules` 里该插件包下的旧模块，并 `importlib.invalidate_caches()`（源目录的内容清单会被 FileFinder 缓存，不失效会读到旧文件），再重新导入。进程内重载服务于测试与同目录反复 load；Studio 下 `/api/run` / `/api/validate` 每次起新的引擎子进程、从磁盘重扫插件根，所以改已有插件代码、在项目里新增 `plugins/<name>/` 都在下一次调用生效，**不需要 restart**。需要 restart 的是快照类接口：`/api/plugins`、`/api/project` 与 `health` 的插件计数反映项目服务启动时的 registry，要看新插件的 schema（前端配置表单）或让 `skipped` / 计数更新才 restart。
 
 - **重载 = 新建 `Registry` 实例**。同一个实例二次 `load()` 不是重载：候选重名会判冲突（跨根同名的预检查在挂载前做），`skipped` 也会被新一轮覆盖。
-- **同秒同长度改写可能命中旧 `.pyc`**：CPython 的字节码缓存按「秒级 mtime + 源文件大小」判断新旧，同一秒内把源码改成等长内容且 mtime 未变时，重载与进程重启都可能读到旧字节码。改代码后隔一秒再重启即可，别为这个加机制。
+- **同秒同长度改写可能命中旧 `.pyc`**：CPython 的字节码缓存按「秒级 mtime + 源文件大小」判断新旧，同一秒内把源码改成等长内容且 mtime 未变时，重载与进程重启都可能读到旧字节码。改代码后隔一秒再调用（或 restart）即可，别为这个加机制。
 
 ### 2.2 components.py
 
@@ -196,7 +196,7 @@ class LoadCSV(Component):
 
 ### 5.1 环境变量
 
-工作流运行时，引擎把三类来源合并进 `os.environ`，同名时高级别覆盖低级别：
+运行子进程内，引擎把三类来源合并进 `os.environ`，同名时高级别覆盖低级别：
 
 | 级别 | 来源 | 例子 |
 |---|---|---|
@@ -270,7 +270,7 @@ Studio 是两层进程：
 | launcher（落地页） | `python -m studio` | 固定，默认 8765 | 管理项目子进程、浏览服务端目录、发落地页 |
 | 项目服务 | launcher 拉起 `python -m studio --serve <项目根>` | 随机（`--port 0`），实际端口写进 `--port-file` | 项目内文件读写、插件加载、校验/执行/调试 |
 
-`--serve` 是内部参数，用户入口只有 `python -m studio`。打开一个目录起一个项目进程；同一目录再次打开复用已运行实例；关闭即结束子进程；重启是在**同一端口**重起（端口未释放时重试 10 次 × 100 ms，仍失败回「端口被占用，重启失败」，不偷换端口）。项目进程启动后 `chdir` 到项目根，`/api/run` 与调试子进程里的相对路径都按项目根解析。
+`--serve` 是内部参数，用户入口只有 `python -m studio`。打开一个目录起一个项目进程；同一目录再次打开复用已运行实例；关闭即结束子进程；重启是在**同一端口**重起（端口未释放时重试 10 次 × 100 ms，仍失败回「端口被占用，重启失败」，不偷换端口）。项目进程启动后 `chdir` 到项目根；`/api/validate`、`/api/run` 每次都在一个 cwd=项目根的子进程里跑，相对路径与调试子进程一样按项目根解析。
 
 两个服务都只绑 `127.0.0.1`，没有远程访问开关。
 
@@ -281,22 +281,22 @@ Studio 是两层进程：
 | 方法 | 路径 | 请求 / 响应 |
 |---|---|---|
 | GET | `/api/health` | `{"ok":true}` |
-| GET | `/api/projects` | `{"ok":true,"projects":[{"root","name","port","pid","url"}],"errors":[]}` |
-| POST | `/api/projects` | `{"path":"<目录>"}` → `{"ok":true,"project":{"root","name","port","pid","url"}}`；失败 `ok:false`、`project:null` |
-| POST | `/api/projects/close` | `{"root":"<目录>"}` → `{"ok":true,"errors":[]}`；未运行回 `ok:false` |
-| POST | `/api/projects/restart` | `{"root":"<目录>"}` → 同 open |
+| GET | `/api/projects` | `{"ok":true,"projects":[{"id","name","root","port","pid","url"}],"errors":[]}` |
+| POST | `/api/projects` | `{"path":"<目录>"}` → `{"ok":true,"project":{"id","name","root","port","pid","url"}}`；失败 `ok:false`、`project:null` |
+| POST | `/api/projects/close` | `{"id":"<项目 ID>"}` → `{"ok":true,"errors":[]}`；未知 id 回 400 |
+| POST | `/api/projects/restart` | `{"id":"<项目 ID>"}` → 同 open |
 | GET | `/api/fs/dirs` | `?path=<目录>`，空串表示盘符列表 → `{"ok":true,"path","parent","entries":[{"name","path"}]}`；`path` 为空串、`parent` 为 null 表示盘符层 |
 | GET | `/` | `studio/landing/index.html`（单文件静态页，无外部资源）；带 `?close=<项目根>` 时先弹确认，用户确认后才关闭该项目 |
 
-`url` 是 `http://127.0.0.1:<port>`，落地页在新标签页直接跳过去。打开项目时如果同目录已有实例，返回同一个 `port`/`pid`，不另起进程。
+`url` 是 `http://127.0.0.1:<port>`，落地页在新标签页直接跳过去。打开项目时如果同目录已有实例，返回同一个 `port`/`pid`，不另起进程。每个打开的项目有一个 6 位大小写字母的随机 `id`，只在当前 launcher 已打开的项目里唯一；同一目录重复打开复用原 `id`。`id` 是 close/restart 与智能体脚本的唯一寻址方式，`root` 仍随对象返回，供前端与宿主使用。
 
-错误口径：请求体不是 JSON 对象、缺字段、`path` 指向不存在或不是目录（`/api/projects`、`/api/fs/dirs`）时回 400（`{"ok":false,"errors":[…]}`）；业务失败（项目未运行、端口被占用、子进程启动失败）回 200 + `ok:false`。项目服务不同：**所有业务失败都回 200 + `ok:false`**，只有报文形状错误才 4xx（§6.2）。
+错误口径：请求体不是 JSON 对象、缺字段、`id` 未知（close/restart，文案形如「没有 id 为 AbCdEf 的项目」）、`path` 指向不存在或不是目录（`/api/projects`、`/api/fs/dirs`）时回 400（`{"ok":false,"errors":[…]}`）；业务失败（端口被占用、子进程启动失败）回 200 + `ok:false`。close/restart 不再接受 `root` 键：旧格式按缺字段回 400，不做兼容。项目服务不同：**所有业务失败都回 200 + `ok:false`**，只有报文形状错误才 4xx（§6.2）。
 
 ### 6.2 项目服务 API
 
 | 方法 | 路径 | 响应 |
 |---|---|---|
-| GET | `/api/health` | `{"ok":true,"engine":"0.8.0","plugins":6,"components":27}` |
+| GET | `/api/health` | `{"ok":true,"engine":"0.8.1","plugins":6,"components":27}` |
 | GET | `/api/plugins` | `{"plugins":[{name,version,title,types:[{id,desc}],components:[{name,title,desc,config_schema,input_schema,output_schema}]}]}` |
 | GET | `/api/project` | `{"ok":true,"root","name","launcher","plugins":{"global":n,"project":n},"skipped":[{"file","path","reason","source"}],"errors":[]}` |
 | GET | `/api/tree` | `?path=<项目内相对路径>`（空串=项目根）→ `{"ok":true,"path","entries":[{name,path,kind:"dir"\|"file",size?}],"errors":[]}`，只列一层，目录在前 |
@@ -306,8 +306,8 @@ Studio 是两层进程：
 | POST | `/api/mkdir` | `{"path"}` → `{"ok":true,"path","errors":[]}` |
 | POST | `/api/rename` | `{"path","new_name"}` → `{"ok":true,"path","errors":[]}`；`new_name` 必须能原样落盘：不含分隔符、`<>:"\|?*`、控制字符，不以点或空格结尾，不是 CON/PRN/AUX/NUL/COM1-9/LPT1-9 保留名。`/api/file` POST 与 `/api/mkdir` 的路径每一段也按这套名字规则校验 |
 | POST | `/api/delete` | `{"path"}` → `{"ok":true,"path","errors":[]}`；目录必须为空，项目根不可删 |
-| POST | `/api/validate` | 请求 `{"workflow":{...}}` → `{"ok":bool,"errors":[],"warnings":[],"order":[]}` |
-| POST | `/api/run` | 请求同上 → `{"ok":bool,"errors":[],"warnings":[],"order":[],"nodes":[{id,component,ms,outputs:{端口:preview},"error":null}]}` |
+| POST | `/api/validate` | 请求 `{"workflow":{...}}` → `{"ok":bool,"errors":[],"warnings":[],"order":[]}`；固定四字段，没有 `resources` |
+| POST | `/api/run` | 请求同上 → `{"ok":bool,"errors":[],"warnings":[],"order":[],"nodes":[{id,component,ms,outputs:{端口:preview},"error":null}],"resources":{"pid":int,"cpu_ms":int,"peak_rss_mb":float}\|null}` |
 | POST | `/api/debug/start` | 请求同上 → `{"ok":true,"session":"<id>","port":8801,"token":"<随机串>"}` |
 | POST | `/api/debug/stop` | 请求 `{"session":"<id>"}` → `{"ok":true}` |
 | GET | `/`、`/static/*` | 回 `studio/web/` 下的文件（`/` 回 `index.html`） |
@@ -316,11 +316,19 @@ Studio 是两层进程：
 
 `input_schema` 每项额外带 `type_labels`（短名数组），`output_schema` 每项额外带 `type_label`，供界面显示。
 
-插件加载：全局目录（引擎包同级 `plugins/`）始终参与；项目根下 `plugins/` 存在时作为项目插件一起加载。同名插件硬报错——`/api/project` 回 `ok:false`、`errors` 带两个绝对路径，`health` 的插件数归零，但文件接口照常可用；没有 `components.py` 的子目录只进 `skipped`（带 `source: "global"|"project"` 与原因），不报错。插件根下的**文件**（含 zip）不参与扫描。
+**执行方式**：`/api/validate` 与 `/api/run` 都把 `workflow` 写进系统临时目录，起 `python -m engine <validate|run> <flow> --json-out <tmp> --lenient` 子进程执行（cwd=项目根；项目 `plugins/` 存在时每次执行现拼 `--plugins-dir`，`-e` 原样透传），工作流代码**不在项目服务进程里跑**。`/api/run` 在同一项目内串行（第二个请求排队），执行期间 `/api/health` 等其它接口照常响应；`/api/validate` 不占这把锁。子进程崩溃（结果文件没写出来）时 `/api/run` 回 `200` + `ok:false`：`errors` 第一条是「子进程异常退出（exit <code>）」，后面是 stderr 尾部，`nodes` 为 `[]`，项目服务本身存活。起子进程就失败（解释器路径不对、项目目录已删等）与崩溃同口径：`200` + `ok:false`，`errors` 形如「子进程启动失败：[Errno 2] 系统找不到指定的文件。（python.exe）」，`nodes` 为 `[]`、`resources` 为 `null`，不回 500（`/api/validate` 的启动失败同样回 `200` + `ok:false`，只是载荷没有 `nodes` / `resources`）。
+
+stderr 尾部经脱敏，规则按顺序执行（顺序即语义）：① 已知前缀替换为占位符——项目根 → `<project>`、仓库根 → `<studio>`、Python 前缀 → `<python>`、用户主目录 → `<home>`，大小写不敏感、正反斜杠都认、前缀后允许句点（如 `<project>.`，不残留 basename），保留其后的相对路径部分；② 字面量 `~`（后接 `/` 或 `\`）替换为 `<home>`，其后的相对路径保留；③ 引号内的盘符路径整段替换为 `<path>`（允许空格）；④ 裸盘符路径替换到第一个空格前，仅当空格后的段还带分隔符时继续（`C:\data 不存在` 只吃 `C:\data`，`C:\Program Files\app\x.py` 整段吃掉）；⑤ 反斜杠 UNC → `<path>`；⑥ 正斜杠 UNC（`//server/share/...`）→ `<path>`，前面是 `:` 的 URL scheme（`http://`、`file://`）跳过；⑦ repr 留下的连续两个以上反斜杠收成一个。路径后的中文与标点保留（如 `<path>：导入失败`），不吞异常类型与诊断信息。因此响应里不含宿主机绝对路径、用户名或目录结构。
+
+所有 `/api/run` 响应都带 `resources` 键（值可为 `null`）；契约校验器会拒绝缺失该键的响应。`resources` 是本次运行子进程的用量：`pid`、`cpu_ms`（user+kernel 毫秒，整数）、`peak_rss_mb`（峰值工作集 MB，一位小数）。取不到时整体为 `null`；崩溃时可能仍有值（进程已退出但用量可查）。
+
+插件加载：全局目录（引擎包同级 `plugins/`）始终参与；项目根下 `plugins/` 存在时作为项目插件一起加载。同名插件硬报错——`/api/project` 回 `ok:false`（错误消息不暴露宿主机路径）、`health` 的插件数归零，但文件接口照常可用；没有 `components.py` 的子目录只进 `skipped`（带 `source: "global"|"project"` 与原因），不报错。插件根下的**文件**（含 zip）不参与扫描。`/api/plugins`、`/api/project` 与 `health` 的插件计数是**项目服务启动时的快照**；`/api/run` / `/api/validate` 的子进程每次启动都重新扫盘（项目 `plugins/` 目录的存在性也在那时判断），改已有插件代码或新建 `plugins/<name>/` 都在下一次调用生效，不需要 restart——要看新插件的 schema 或更新 `skipped` / 计数才需要 restart。
 
 路径规则：所有 `path` 都是**项目内相对路径**，拒绝 `..`、绝对路径、盘符、UNC，也拒绝经链接（junction / 符号链接）指到项目外。文本文件上限 1 MiB，含 NUL 判为 `binary`。
 
 错误口径：请求体不是 JSON 对象（解析失败、顶层不是对象、缺 `workflow`）回 400，未知路径回 404，请求体超过 16 MiB 回 413，响应体均为 `{"ok":false,"errors":[具体消息]}`。业务失败（校验不通过、执行期异常、文件操作失败）回 200 + `ok:false`，原因进 `errors`——`/api/run` 的执行期异常**不回 500**。`/api/stat` 缺 `path` 参数回 400，路径非法或越界回 200 + `ok:false`（与其他业务失败一致，此时不含 `path`/`kind`/`size`/`mtime_ns`）。服务端自身**载荷违反契约**（`ContractError`，我方 bug）回 500 + 字段级消息，原样给调用方；其余**意外异常**回 500 + `{"ok":false,"errors":["服务器内部错误"]}`，完整栈只写服务端日志，不把内部路径或异常原文暴露给前端。客户端中途断开直接静默，不写响应。
+
+`/api/run` 与 `/api/validate` 的 `errors` 与 `nodes[].error`（包括插件异常原文与配置值回显）同样做占位符替换（`<project>` / `<studio>` / `<python>` / `<home>` / `<path>`，见上），所以这些文案可以直接展示给用户；文档举例时也不要用真实绝对路径。
 
 ### 6.3 调试会话
 
@@ -329,7 +337,7 @@ Studio 是两层进程：
 - `start`：把请求里的 `workflow` 原样写进系统临时目录的 JSON，`secrets` 随机 token，spawn `python -m engine run --hook hooks/http_debug -e workspace=<项目根> -e hook_port=0 -e hook_port_file=<临时目录>/debug_<session>.port -e hook_token=<token> <临时文件>`；**Studio 不自己挑端口**，只等钩子把 bind 时的实际端口写进那个文件（**超时 10 秒**，超时杀子进程、删临时文件、回 `ok:false`，并把子进程 stderr 尾部带进 `errors`）。子进程提前崩同样立刻失败，不等满超时。
   - 为什么不「先挑空闲端口再连一下」：端口在挑选和真正 bind 之间会被别人占走，而「连得上」无法区分自己的钩子和别人的监听——那会把别人的钩子当成就绪（已踩过，偶发 WebSocket 1000 关闭）。端口由 bind 分配、文件由钩子写完，窗口不存在。
 - **子进程 cwd = 项目根**，仓库根经 `PYTHONPATH` 注入（cwd 不再是仓库根，否则 `-m engine` 找不到）。`${workspace}` 显式传项目根，且排在其他 `-e` 之前，用户自己的覆盖仍然生效。
-- **插件必须原样透传**：项目根下有 `plugins/` 时追加 `--plugins-dir <项目根>/plugins`，与 Studio 主进程加载的是同一批插件目录；否则调试子进程看到的插件跟主进程不一致，那种差异以后极难查。`-e` 同样原样透传。
+- **插件必须原样透传**：项目根下有 `plugins/` 时追加 `--plugins-dir <项目根>/plugins`，与 Studio 主进程加载的是同一批插件目录；否则调试子进程看到的插件跟主进程不一致，那种差异以后极难查。`-e` 同样原样透传。（判断发生在项目服务启动时；启动后新建的插件目录要 restart 项目才进入调试子进程。）
 - **同一时刻只允许一个调试会话**；新 `start` 先按 `stop` 流程关掉旧的。
 - `stop`：先 `POST http://127.0.0.1:<port>/shutdown` 让它自己退，3 秒内没退就 `kill`；删临时文件。未知 `session` 回 `ok:false`。
 - 子进程的 stdout/stderr 由 Studio 接管，不混进 Studio 自己的输出；Studio 进程退出时关掉所有调试子进程。Windows 上调试子进程被放进 Job Object（父进程死掉即终止）；其它平台没有等价兜底，项目进程被 SIGTERM 时调试子进程可能残留——当前只在 Windows 实测。
@@ -365,12 +373,16 @@ base: '/static/'      // 构建时生效，dev 用 '/'
 | 指定插件目录 | `python -m engine run -p <dir> <json>` |
 | 指定环境变量 | `python -m engine -e DATA_DIR=D:\data -e MODEL_DIR=D:\models run <json>` |
 | 挂执行钩子 | `python -m engine run --hook <钩子路径> -e hook_port=<端口> -e hook_token=<token> <json>`（`http_debug` 还要 `-e hook_port_file=<文件>`，`hook_port=0` 即系统分配） |
+| 结构化结果落盘 | `python -m engine run <json> --json-out <path>`（`validate` 同） |
+| 宽容加载插件 | `python -m engine run <json> --lenient`（`validate` 同） |
 | 起 Web 服务 | `python -m studio`（落地页，默认 8765；项目进程由它拉起） |
 | 构建前端 | `python tools/build_web.py` |
 | 冒烟 | `python tests/smoke.py` |
 | 全量测试 | `python tests/run_all.py` |
 
 `-p/--plugins-dir` 可重复，写在子命令前后都有效。实际扫描 = 引擎包同级的 `plugins/` + 所有指定目录，每个插件根只扫一层子目录（每个子目录即一个插件）；不同目录出现同名插件直接报错，不静默覆盖。
+
+`--json-out` 与 `--lenient` 只用于 `run` / `validate`；`plugins` 不接受（给了是用法错误，退出码 2）。`--json-out` 把结构化结果**原子写**入 PATH（同目录临时文件 + `os.replace`）：业务失败（退出码 1）也写，进程崩溃/被强杀不写——**文件不存在就是崩溃信号**；写文件失败时 stderr 说明原因、退出码 1，stdout 的人读输出不变。`--lenient` 是宽容加载：结构校验失败的插件进 `skipped`，同名冲突仍是硬错误；Studio 的运行子进程固定带 `--lenient`，与项目服务的加载口径一致。旧的 stdout `--json` 参数不存在，`allow_abbrev=False` 也不会把 `--json` 前缀匹配成 `--json-out`。
 
 ---
 

@@ -8,9 +8,10 @@
 
 import argparse
 import os
+import secrets
+import string
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -21,6 +22,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import BIND_FAILED_EXIT, __version__
+from ._child import NO_WINDOW, ROOT, TEMP_DIR, read_port_file, terminate
 from ._http import HTML_TYPE, StudioHTTPHandler, fail, ok, query_path
 from .launcher_contract import (
     LauncherApi,
@@ -32,20 +34,23 @@ from .launcher_contract import (
     check_projects,
 )
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
 LANDING = Path(__file__).resolve().parent / "landing" / "index.html"
-TEMP_DIR = Path(tempfile.gettempdir()) / "workflow-studio"
 START_TIMEOUT = 10.0
-STOP_TIMEOUT = 10.0
+STOP_TIMEOUT = 10.0  # 项目服务是完整进程：先自己收尾，比一次 run 给得宽
 RESTART_ATTEMPTS = 10
 RESTART_DELAY = 0.1
+ID_LENGTH = 6
+
+
+class ProjectNotFound(Exception):
+    """请求里的 id 当前没有对应项目。"""
 
 
 class Launcher(LauncherApi):
     def __init__(self, base_url=None):
         self.base_url = base_url  # 绑定端口后由 main 填入
         self._lock = threading.Lock()
-        self._projects = {}  # normcase(root) -> entry
+        self._projects = {}  # normcase(root) -> entry；ID 就在 entry 里
 
     # -- 业务 ------------------------------------------------------------
     def health(self):
@@ -64,31 +69,28 @@ class Launcher(LauncherApi):
             entry = self._projects.get(_key(root))
             if entry is not None:
                 return check_project_result(ok(project=self._public(entry)))
-            entry, errors, _ = self._spawn_locked(root, None)
+            project_id = _new_id({item["id"] for item in self._projects.values()})
+            entry, errors, _ = self._spawn_locked(root, None, project_id)
         if entry is None:
             return check_project_result(fail(errors, project=None))
         return check_project_result(ok(project=self._public(entry)))
 
-    def close_project(self, root):
+    def close_project(self, project_id):
         with self._lock:
-            entry = self._projects.pop(_key(root), None)
-            if entry is None:
-                return check_close(fail([f"项目未运行：{root}"]))
+            entry = self._take_locked(project_id)
             self._stop_locked(entry)
         return check_close(ok())
 
-    def restart_project(self, root):
+    def restart_project(self, project_id):
         with self._lock:
-            entry = self._projects.pop(_key(root), None)
-            if entry is None:
-                return check_project_result(
-                    fail([f"项目未运行：{root}"], project=None)
-                )
+            entry = self._take_locked(project_id)
             port = entry["port"]
             path = entry["root"]
             self._stop_locked(entry)
             for attempt in range(RESTART_ATTEMPTS):
-                new_entry, errors, retryable = self._spawn_locked(path, port)
+                new_entry, errors, retryable = self._spawn_locked(
+                    path, port, project_id
+                )
                 if new_entry is not None:
                     return check_project_result(ok(project=self._public(new_entry)))
                 # 只有端口还没放出来才重试；其它失败立刻回真实原因
@@ -148,12 +150,12 @@ class Launcher(LauncherApi):
             self._projects.clear()
 
     # -- 子进程 ----------------------------------------------------------
-    def _spawn_locked(self, root, port):
+    def _spawn_locked(self, root, port, project_id):
         """起一个项目服务并等它写出端口文件。
 
         返回 ``(entry, errors, retryable)``；``entry`` 为 None 表示没起来，
         ``retryable`` 由子进程退出码判断（``BIND_FAILED_EXIT`` = 端口没抢到、
-        值得重试），不看日志文案。
+        值得重试），不看日志文案。成功后条目进 root 表。
         """
         TEMP_DIR.mkdir(parents=True, exist_ok=True)
         tag = uuid.uuid4().hex[:8]
@@ -174,16 +176,15 @@ class Launcher(LauncherApi):
             "--launcher",
             self.base_url,
         ]
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         handle = log_path.open("w", encoding="utf-8")
         try:
             process = subprocess.Popen(
                 command,
-                cwd=str(REPO_ROOT),
+                cwd=str(ROOT),
                 stdin=subprocess.DEVNULL,
                 stdout=handle,
                 stderr=subprocess.STDOUT,
-                creationflags=flags,
+                creationflags=NO_WINDOW,
             )
         except OSError as exc:
             _cleanup(port_file, log_path)
@@ -191,44 +192,54 @@ class Launcher(LauncherApi):
         finally:
             handle.close()
 
+        error, retryable = None, False
         deadline = time.monotonic() + START_TIMEOUT
         while time.monotonic() < deadline:
             if process.poll() is not None:
-                tail = _tail(log_path)
-                _cleanup(port_file, log_path)
-                return (
-                    None,
-                    [f"项目子进程提前退出（exit code {process.returncode}）", *tail],
-                    process.returncode == BIND_FAILED_EXIT,
-                )
-            text = _read_port_file(port_file)
-            if text is not None:
+                error = f"项目子进程提前退出（exit code {process.returncode}）"
+                retryable = process.returncode == BIND_FAILED_EXIT
+                break
+            actual, text = read_port_file(port_file)
+            if actual is not None:
                 port_file.unlink(missing_ok=True)
                 entry = {
+                    "id": project_id,
                     "root": root,
                     "name": Path(root).name or root,
-                    "port": text,
+                    "port": actual,
                     "pid": process.pid,
-                    "url": f"http://127.0.0.1:{text}",
+                    "url": f"http://127.0.0.1:{actual}",
                     "process": process,
                     "log": log_path,
                 }
                 self._projects[_key(root)] = entry
                 return entry, [], False
+            if text:
+                # 文件写出来了但不是端口：再等也不会变，立刻收掉别白等 10 秒
+                error = f"端口文件内容不是合法端口：{text!r}"
+                break
             time.sleep(0.05)
 
-        _terminate(process)
+        terminate(process, STOP_TIMEOUT)
         tail = _tail(log_path)
         _cleanup(port_file, log_path)
-        return (
-            None,
-            [f"项目子进程 {START_TIMEOUT:.0f} 秒内没有写出端口文件", *tail],
-            False,
-        )
+        reason = error or f"项目子进程 {START_TIMEOUT:.0f} 秒内没有写出端口文件"
+        return None, [reason, *tail], retryable
 
     def _stop_locked(self, entry):
-        _terminate(entry["process"])
+        terminate(entry["process"], STOP_TIMEOUT)
         _cleanup(entry["log"])
+
+    def _take_locked(self, project_id):
+        """按 ID 找到条目并从 root 表移除；未知 ID 是请求错误。"""
+        entry = next(
+            (item for item in self._projects.values() if item["id"] == project_id),
+            None,
+        )
+        if entry is None:
+            raise ProjectNotFound(f"没有 id 为 {project_id} 的项目")
+        del self._projects[_key(entry["root"])]
+        return entry
 
     def _prune_locked(self):
         for key, entry in list(self._projects.items()):
@@ -239,6 +250,7 @@ class Launcher(LauncherApi):
     @staticmethod
     def _public(entry):
         return {
+            "id": entry["id"],
             "root": entry["root"],
             "name": entry["name"],
             "port": entry["port"],
@@ -249,16 +261,18 @@ class Launcher(LauncherApi):
 
 # ---- 工具 --------------------------------------------------------------
 
+def _new_id(used):
+    """6 位大小写字母；只要求在当前已打开的项目里唯一。"""
+    while True:
+        candidate = "".join(
+            secrets.choice(string.ascii_letters) for _ in range(ID_LENGTH)
+        )
+        if candidate not in used:
+            return candidate
+
+
 def _key(root):
     return os.path.normcase(str(Path(root).resolve()))
-
-
-def _read_port_file(path):
-    try:
-        text = path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        return None
-    return int(text) if text.isdigit() else None
 
 
 def _tail(path, lines=20):
@@ -267,16 +281,6 @@ def _tail(path, lines=20):
     except OSError:
         return []
     return text.splitlines()[-lines:]
-
-
-def _terminate(process):
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=STOP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
 
 
 def _cleanup(*paths):
@@ -343,19 +347,27 @@ class LauncherHandler(StudioHTTPHandler):
         if payload is None:
             return
         service = self.server.service
-        key = "path" if path == "/api/projects" else "root"
-        value = self._string_field(payload, key)
-        if value is None:
-            return
         if path == "/api/projects":
+            value = self._string_field(payload, "path")
+            if value is None:
+                return
             if not Path(value).is_dir():
                 self._bad_request(f"目录不存在或不是目录：{value}")
                 return
             self._send_json(HTTPStatus.OK, service.open_project(value))
-        elif path == "/api/projects/close":
-            self._send_json(HTTPStatus.OK, service.close_project(value))
-        else:
-            self._send_json(HTTPStatus.OK, service.restart_project(value))
+            return
+        project_id = self._string_field(payload, "id")
+        if project_id is None:
+            return
+        try:
+            if path == "/api/projects/close":
+                result = service.close_project(project_id)
+            else:
+                result = service.restart_project(project_id)
+        except ProjectNotFound as exc:
+            self._bad_request(str(exc))
+            return
+        self._send_json(HTTPStatus.OK, result)
 
     # -- 错误 ------------------------------------------------------------
     def _on_error(self, exc):

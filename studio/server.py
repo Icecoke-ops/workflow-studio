@@ -4,6 +4,8 @@
 
 只监听 127.0.0.1；插件 = 引擎自带的 plugins/ + 项目根下的 plugins/。
 启动后进程工作目录切到项目根，``/api/run`` 与调试子进程里的相对路径口径一致。
+``/api/validate`` 与 ``/api/run`` 也在子进程里跑（见 :mod:`studio.runner`）：工作流
+崩溃或吃内存带不走 Studio，每次 run 的 CPU/峰值内存随响应返回；同一项目内 run 串行。
 分层：:class:`EngineService` 只做业务（registry / project -> 契约载荷），
 :class:`StudioHandler` 只做 HTTP 路由/序列化/静态文件。
 业务载荷形状由 :mod:`studio.contract` 的 ``check_*`` 强制。
@@ -29,7 +31,6 @@
 
 import argparse
 import errno
-import json
 import mimetypes
 import os
 import sys
@@ -46,11 +47,8 @@ from engine import __version__ as ENGINE_VERSION
 from engine import env as env_mod
 from engine.errors import WorkflowError
 from engine.loader import DEFAULT_DIR
-from engine.preview import preview
 from engine.registry import Registry
-from engine.runner import run
 from engine.typeid import qualify
-from engine.workflow import validate
 
 from . import BIND_FAILED_EXIT, __version__
 from ._http import HTML_TYPE, StudioHTTPHandler, fail, query_path
@@ -70,16 +68,15 @@ from .contract import (
     check_validate,
     check_write_file,
 )
-from .debug import DebugManager, TEMP_DIR
+from .debug import DebugManager
 from .project import Project, ProjectError
+from .runner import EngineRunner
+from .sanitize import sanitize
 
 __all__ = ["EngineService", "StudioServer", "main"]
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 HINT_TEXT = "请先运行 python tools/build_web.py 构建前端"
-
-# 只覆盖 run；任何新接口若要临时改 os.environ，必须拿同一把锁
-_RUN_LOCK = threading.Lock()
 
 
 # ---- 业务层 ----
@@ -88,13 +85,15 @@ class EngineService(ApiService):
     """基于 engine 注册表的业务实现，不碰任何 HTTP 细节。"""
 
     def __init__(
-        self, registry, cli_env=None, *, project, launcher=None, load_errors=()
+        self, registry, *, project, runner=None, launcher=None, load_errors=()
     ):
         self.registry = registry
-        self.cli_env = dict(cli_env or {})
         self._project = project
+        self._runner = runner or EngineRunner(project.root)
         self.launcher = launcher
         self.load_errors = list(load_errors)
+        # 同一项目同一时刻只跑一个工作流：无上限并发会按次吃几百 MB 内存
+        self._run_lock = threading.Lock()
 
     def health(self):
         registry = self.registry
@@ -132,61 +131,26 @@ class EngineService(ApiService):
 
     def validate(self, workflow):
         if self.registry is None:
-            return _failed(self.load_errors)
-        return _report(validate(self.registry, workflow))
+            return _failed(self.load_errors, str(self._project.root))
+        return self._runner.execute("validate", workflow)
 
     def run(self, workflow):
         if self.registry is None:
-            return {**_failed(self.load_errors), "nodes": []}
-        with _RUN_LOCK:
-            return self._run_locked(workflow)
-
-    def _run_locked(self, workflow):
-        report = validate(self.registry, workflow)
-        payload = _report(report)
-        payload["nodes"] = []
-        if not report.ok:
-            return payload
-
-        run_id = env_mod.new_run_id()
-        TEMP_DIR.mkdir(parents=True, exist_ok=True)
-        path = TEMP_DIR / f"run_{run_id}.json"
-        path.write_text(json.dumps(workflow, ensure_ascii=False), encoding="utf-8")
-
-        state = env_mod.snapshot()
-        try:
-            os.environ.update({"workflow": str(path), "run_id": run_id})
-            env_mod.apply(report.workflow.env, self.cli_env)
-
-            workflow_obj = report.workflow
-            done = {}
-            try:
-                run(
-                    workflow_obj,
-                    self.registry,
-                    on_node_done=lambda node_id, result: done.update({node_id: result}),
-                )
-            except WorkflowError as exc:
-                message = str(exc)
-                payload["ok"] = False
-                payload["errors"] = [message]
-                payload["nodes"] = _nodes_payload(
-                    workflow_obj, done, exc.node_id, message
-                )
-                return payload
-
-            payload["nodes"] = _nodes_payload(workflow_obj, done, None, None)
-            return payload
-        finally:
-            env_mod.restore(state)
-            path.unlink(missing_ok=True)
+            return {
+                **_failed(self.load_errors, str(self._project.root)),
+                "nodes": [],
+                "resources": None,
+            }
+        with self._run_lock:
+            return self._runner.execute("run", workflow)
 
     # -- 项目与文件 ------------------------------------------------------
     def project(self):
+        root = str(self._project.root)
         plugins = {"global": 0, "project": 0}
         skipped = []
         if self.registry is None:
-            errors = list(self.load_errors)
+            errors = [sanitize(item, root) for item in self.load_errors]
         else:
             errors = []
             for info in self.registry.plugins.values():
@@ -194,13 +158,17 @@ class EngineService(ApiService):
                 if source is not None:
                     plugins[source] += 1
             skipped = [
-                {**item, "source": _skipped_source(item)}
+                {
+                    **item,
+                    "reason": sanitize(str(item.get("reason", "")), root),
+                    "source": _skipped_source(item),
+                }
                 for item in self.registry.skipped
             ]
         return check_project(
             {
                 "ok": not errors,
-                "root": str(self._project.root),
+                "root": root,
                 "name": self._project.name,
                 "launcher": self.launcher,
                 "plugins": plugins,
@@ -231,8 +199,14 @@ class EngineService(ApiService):
         return check_path_result(self._project.delete(path), "delete")
 
 
-def _failed(errors):
-    return {"ok": False, "errors": list(errors), "warnings": [], "order": []}
+def _failed(errors, project_root):
+    """注册表没起来时的业务失败信封；错误文本同样要脱敏。"""
+    return {
+        "ok": False,
+        "errors": [sanitize(item, project_root) for item in errors],
+        "warnings": [],
+        "order": [],
+    }
 
 
 def _plugin_source(info):
@@ -253,15 +227,6 @@ def _skipped_source(item):
 def _same_dir(left, right):
     key = lambda path: os.path.normcase(str(Path(path).resolve()))  # noqa: E731
     return key(left) == key(right)
-
-
-def _report(report):
-    return {
-        "ok": report.ok,
-        "errors": list(report.errors),
-        "warnings": list(report.warnings),
-        "order": report.order,
-    }
 
 
 def _component_payload(registry, entry):
@@ -290,31 +255,6 @@ def _component_payload(registry, entry):
             for port, spec in entry.output_schema.items()
         },
     }
-
-
-def _nodes_payload(workflow, done, failed_id, error_message):
-    nodes = []
-    for node_id in workflow.order:
-        node = workflow.nodes[node_id]
-        item = {
-            "id": node_id,
-            "component": node.entry.full_name,
-            "ms": 0.0,
-            "outputs": {},
-            "error": None,
-        }
-        if node_id in done:
-            result = done[node_id]
-            item["ms"] = round(result.ms, 2)
-            item["outputs"] = {
-                port: preview(value) for port, value in result.outputs.items()
-            }
-        elif node_id == failed_id:
-            item["error"] = error_message
-        else:
-            continue  # 失败之后没执行的节点不返回
-        nodes.append(item)
-    return nodes
 
 
 # ---- 传输层 ----
@@ -563,7 +503,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        cli_env = env_mod.parse_pairs(args.env or [])
+        env_mod.parse_pairs(args.env or [])  # 只校验；值经 passthrough 传给子进程
     except ValueError as exc:
         print(f"[环境变量不合法] {exc}", file=sys.stderr)
         return 1
@@ -581,9 +521,6 @@ def main(argv=None):
     except OSError as exc:
         print(f"[项目不可用] 无法进入项目目录 {project.root}：{exc}", file=sys.stderr)
         return 1
-    os.environ.update(
-        {"workspace": str(project.root), "engine_version": ENGINE_VERSION}
-    )
 
     plugin_dir = project.root / "plugins"
     dirs = [DEFAULT_DIR] + ([plugin_dir] if plugin_dir.is_dir() else [])
@@ -595,19 +532,24 @@ def main(argv=None):
         load_errors = [str(exc)]
 
     passthrough = []
-    if plugin_dir.is_dir():
-        passthrough += ["--plugins-dir", str(plugin_dir)]
     for pair in args.env or []:
         passthrough += ["-e", pair]
-    debug = DebugManager(extra_args=passthrough, workspace=str(project.root))
+    # 调试会话长生命周期，插件目录 start 时定格；run/validate 每次重扫（见 runner）
+    debug_args = []
+    if plugin_dir.is_dir():
+        debug_args += ["--plugins-dir", str(plugin_dir)]
+    runner = EngineRunner(project.root, extra_args=passthrough)
+    debug = DebugManager(
+        extra_args=debug_args + passthrough, workspace=str(project.root)
+    )
 
     try:
         server = StudioServer(
             ("127.0.0.1", args.port),
             EngineService(
                 registry,
-                cli_env,
                 project=project,
+                runner=runner,
                 launcher=args.launcher,
                 load_errors=load_errors,
             ),

@@ -92,6 +92,7 @@ def report_payload(ok=True, errors=None, warnings=None, order=None):
 
 def run_payload():
     payload = report_payload(ok=True, order=["n1"])
+    payload["resources"] = {"pid": 1234, "cpu_ms": 12, "peak_rss_mb": 45.6}
     payload["nodes"] = [
         {
             "id": "n1",
@@ -206,6 +207,18 @@ def case_run_rejects():
     payload["order"] = ["n1", "n2"]
     expect_raises(ContractError, lambda p=payload: check_run(p), "必须与 order 完全一致")
 
+    payload = copy.deepcopy(base)
+    payload["resources"] = {"pid": 0, "cpu_ms": 1, "peak_rss_mb": 1.0}
+    expect_raises(ContractError, lambda p=payload: check_run(p), "pid 必须是正整数")
+
+    payload = copy.deepcopy(base)
+    payload["resources"]["cpu_ms"] = 1.5
+    expect_raises(ContractError, lambda p=payload: check_run(p), "cpu_ms 必须是非负整数")
+
+    payload = copy.deepcopy(base)
+    payload["resources"]["peak_rss_mb"] = True
+    expect_raises(ContractError, lambda p=payload: check_run(p), "peak_rss_mb 必须是非负数")
+
 
 def case_run_accepts():
     good = run_payload()
@@ -217,16 +230,22 @@ def case_run_accepts():
     failed["nodes"][0]["error"] = "节点 n1 执行失败"
     check(check_run(failed) == failed, "run 失败载荷应通过")
 
+    null_resources = run_payload()
+    null_resources["resources"] = None
+    check(
+        check_run(null_resources) == null_resources,
+        "resources 为 null（拿不到用量）的 run 载荷应通过",
+    )
+
 
 # ---- 正向：真实服务返回的四个响应都能通过对应校验器 ----
 
 def case_real_service_payloads():
     registry = Registry().load(ROOT / "plugins")
-    # 直接构造服务时没有 studio 启动时注入的 workspace；demo 的 n1 从
-    # ${workspace}/data.csv 读数据、n7 往那里写文件，所以用临时目录顶替。
+    # run/validate 在子进程里执行、cwd 就是项目根；demo 的 ${workspace} 自然落到 tmp。
     with tempfile.TemporaryDirectory(prefix="engine_contract_test_") as tmp:
         write_demo_data(tmp)
-        service = EngineService(registry, {"workspace": tmp}, project=Project(tmp))
+        service = EngineService(registry, project=Project(tmp))
 
         health = service.health()
         check(check_health(health) == health, f"health 响应未通过契约：{health}")

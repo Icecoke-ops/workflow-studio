@@ -174,8 +174,14 @@ def _check_report(payload, what):
     return order
 
 
+_VALIDATE_FIELDS = frozenset({"ok", "errors", "warnings", "order"})
+
+
 def check_validate(payload):
     _check_report(payload, "validate")
+    extra = sorted(set(payload) - _VALIDATE_FIELDS)
+    if extra:
+        _fail(f"validate 只允许 ok/errors/warnings/order 四个字段，多了：{'、'.join(extra)}")
     return payload
 
 
@@ -184,6 +190,10 @@ def check_run(payload):
     nodes = payload.get("nodes")
     if not isinstance(nodes, list):
         _fail("run.nodes 必须是数组")
+
+    if "resources" not in payload:
+        _fail("run.resources 必须存在（拿不到时用 null）")
+    _check_resources(payload["resources"])
 
     seen = []
     for node in nodes:
@@ -204,6 +214,22 @@ def check_run(payload):
     if payload.get("ok") and set(seen) != set(order):
         _fail(f"run: ok=true 时 nodes 覆盖的节点必须与 order 完全一致，实际 {seen} vs {order}")
     return payload
+
+
+def _check_resources(resources):
+    """run.resources：单次运行的 CPU / 峰值内存；拿不到时是 null。"""
+    if resources is None:
+        return
+    _expect_dict(resources, "run.resources")
+    pid = resources.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        _fail("run.resources.pid 必须是正整数")
+    cpu_ms = resources.get("cpu_ms")
+    if not isinstance(cpu_ms, int) or isinstance(cpu_ms, bool) or cpu_ms < 0:
+        _fail("run.resources.cpu_ms 必须是非负整数")
+    peak = resources.get("peak_rss_mb")
+    if not isinstance(peak, (int, float)) or isinstance(peak, bool) or peak < 0:
+        _fail("run.resources.peak_rss_mb 必须是非负数")
 
 
 def _check_errors(payload, what):

@@ -6,6 +6,7 @@
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -37,7 +38,10 @@ def call_cli(argv):
     out = io.StringIO()
     err = io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
-        code = cli_main(argv)
+        try:
+            code = cli_main(argv)
+        except SystemExit as exc:  # argparse 的 rc2 走 SystemExit
+            code = exc.code if isinstance(exc.code, int) else 1
     return code, out.getvalue(), err.getvalue()
 
 
@@ -331,6 +335,20 @@ def case_env_option_invalid():
     check(code == 1, f"-e 缺 = 应 exit 1，实际 {code}")
     check("[环境变量错误]" in err, f"stderr 缺少 [环境变量错误]：{err!r}")
     check("'A'" in err, f"错误信息应指出非法项：{err!r}")
+    with tempfile.TemporaryDirectory(prefix="engine_cli_env_") as tmp:
+        out_path = Path(tmp) / "invalid_env.json"
+        code_json, out_json, err_json = call_cli(
+            ["-e", "A", "-p", PLUGINS, "validate", DEMO,
+             "--json-out", str(out_path)]
+        )
+    check(
+        code_json == 1,
+        f"-e 缺 = 且带 --json-out 应 exit 1（行为统一），实际 {code_json}",
+    )
+    check(
+        "[环境变量错误]" in err_json,
+        f"stderr 缺少 [环境变量错误]：{err_json!r}",
+    )
 
 
 def case_env_priority():
@@ -382,6 +400,185 @@ def case_plugins_command():
     check(err == "", f"plugins 子命令不应输出错误：{err!r}")
 
 
+def _demo_order():
+    return ["n1", "n2", "n3", "n4", "n5", "n6", "n7"]
+
+
+def _read_json_file(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _run_with_json_out(tmp, flow, out_path):
+    previous = os.getcwd()
+    os.chdir(tmp)
+    try:
+        return call_cli(["-p", PLUGINS, "run", str(flow), "--json-out", str(out_path)])
+    finally:
+        os.chdir(previous)
+
+
+def _write_broken_demo(tmp):
+    raw = json.loads(Path(DEMO).read_text(encoding="utf-8"))
+    raw["nodes"][5]["config"]["target"] = "nope"
+    path = Path(tmp) / "fail_run.flow"
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def case_json_out_run_ok():
+    with env_guard(), tempfile.TemporaryDirectory(prefix="engine_cli_json_") as tmp:
+        write_demo_data(tmp)
+        out_path = Path(tmp) / "run_result.json"
+        code, out, err = _run_with_json_out(tmp, DEMO, out_path)
+        check(code == 0, f"run --json-out 应 exit 0，实际 {code}；stderr：{err!r}")
+        check(out_path.is_file(), f"结果文件应写出：{out_path}")
+        payload = _read_json_file(out_path)
+        check(
+            set(payload) == {"ok", "errors", "warnings", "order", "nodes"},
+            f"结果文件应恰好五字段：{sorted(payload)}",
+        )
+        check(payload["ok"] is True and payload["errors"] == [], f"结果文件 ok：{payload}")
+        check(payload["order"] == _demo_order(), f"order 应为拓扑序：{payload['order']}")
+        check(
+            [node["id"] for node in payload["nodes"]] == _demo_order(),
+            f"nodes 顺序应与 order 一致：{[node['id'] for node in payload['nodes']]}",
+        )
+        check(
+            all(
+                isinstance(node["ms"], (int, float))
+                and not isinstance(node["ms"], bool)
+                and round(node["ms"], 2) == node["ms"]
+                for node in payload["nodes"]
+            ),
+            f"ms 应是两位小数：{[node['ms'] for node in payload['nodes']]}",
+        )
+        check("[开始执行]" in out and "[完成]" in out, f"stdout 仍是人读文本：{out!r}")
+        check(not out.lstrip().startswith("{"), f"stdout 不应变成 JSON：{out!r}")
+
+
+def case_json_out_validate_ok():
+    with tempfile.TemporaryDirectory(prefix="engine_cli_json_") as tmp:
+        out_path = Path(tmp) / "validate_result.json"
+        code, out, err = call_cli(
+            ["-p", PLUGINS, "validate", DEMO, "--json-out", str(out_path)]
+        )
+        check(code == 0, f"validate --json-out 应 exit 0，实际 {code}；stderr：{err!r}")
+        check(out_path.is_file(), f"结果文件应写出：{out_path}")
+        payload = _read_json_file(out_path)
+        check(
+            set(payload) == {"ok", "errors", "warnings", "order"},
+            f"validate 结果文件应恰好四字段：{sorted(payload)}",
+        )
+        check("nodes" not in payload and "resources" not in payload,
+              f"validate 不应带 nodes/resources：{payload}")
+        check(payload["ok"] is True, f"validate 结果 ok：{payload}")
+        check(payload["order"] == _demo_order(), f"order 应为拓扑序：{payload['order']}")
+
+
+def case_json_out_execution_failure():
+    with env_guard(), tempfile.TemporaryDirectory(prefix="engine_cli_json_") as tmp:
+        write_demo_data(tmp)
+        flow = _write_broken_demo(tmp)
+        out_path = Path(tmp) / "fail_run.json"
+        code, out, err = _run_with_json_out(tmp, flow, out_path)
+        check(code == 1, f"执行期失败应 exit 1，实际 {code}")
+        check(out_path.is_file(), f"执行期失败也应写出结果文件：{out_path}")
+        payload = _read_json_file(out_path)
+        check(payload["ok"] is False and bool(payload["errors"]),
+              f"结果文件应是 ok:false + errors：{payload}")
+        check(payload["order"] == _demo_order(), f"失败时 order 保留拓扑序：{payload['order']}")
+        check(
+            [node["id"] for node in payload["nodes"]] == _demo_order()[:6],
+            f"已执行节点 + 失败节点应到 n6，n7 不出现：{[node['id'] for node in payload['nodes']]}",
+        )
+        check(payload["nodes"][-1]["error"] is not None, "失败节点应带 error")
+
+
+def case_json_out_validation_failure():
+    with tempfile.TemporaryDirectory(prefix="engine_cli_json_") as tmp:
+        bad = Path(tmp) / "bad.flow"
+        bad.write_text(
+            json.dumps(
+                {"name": "bad", "nodes": [{"id": "n1", "plugin": "nope", "component": "X"}]},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        out_path = Path(tmp) / "bad_result.json"
+        code, out, err = call_cli(
+            ["-p", PLUGINS, "run", str(bad), "--json-out", str(out_path)]
+        )
+        check(code == 1, f"校验失败应 exit 1，实际 {code}")
+        check(out_path.is_file(), f"校验失败也应写出结果文件：{out_path}")
+        payload = _read_json_file(out_path)
+        check(payload["ok"] is False and bool(payload["errors"]),
+              f"结果文件应是 ok:false + errors：{payload}")
+        check(payload["nodes"] == [] and payload["order"] == [],
+              f"校验失败时 nodes/order 都应为空：{payload}")
+
+
+def case_json_out_atomic_no_leftovers():
+    with env_guard(), tempfile.TemporaryDirectory(prefix="engine_cli_json_") as tmp:
+        write_demo_data(tmp)
+        out_path = Path(tmp) / "atomic_run.json"
+        code, out, err = _run_with_json_out(tmp, DEMO, out_path)
+        check(code == 0, f"原子性用例的 run 应 exit 0，实际 {code}；stderr：{err!r}")
+        leftovers = [path.name for path in Path(tmp).glob("*.tmp-*")]
+        check(leftovers == [], f"成功后不应残留原子写临时文件：{leftovers}")
+        flow = _write_broken_demo(tmp)
+        fail_path = Path(tmp) / "atomic_fail.json"
+        code, out, err = _run_with_json_out(tmp, flow, fail_path)
+        check(code == 1, f"原子性用例的失败 run 应 exit 1，实际 {code}")
+        leftovers = [path.name for path in Path(tmp).glob("*.tmp-*")]
+        check(leftovers == [], f"失败后不应残留原子写临时文件：{leftovers}")
+
+
+def case_json_flag_rejected():
+    code, out, err = call_cli(["-p", PLUGINS, "validate", DEMO, "--json"])
+    check(code == 2, f"--json 旧参数应 rc2，实际 {code}；stderr：{err!r}")
+    code, out, err = call_cli(["-p", PLUGINS, "plugins", "--json-out", "nope.json"])
+    check(code == 2, f"plugins --json-out 应 rc2，实际 {code}；stderr：{err!r}")
+
+
+def case_lenient_bad_plugin():
+    with tempfile.TemporaryDirectory(prefix="engine_cli_lenient_") as tmp:
+        root = Path(tmp)
+        write_plugin(
+            root, "baddir", {"components.py": plugin_source("baddir")}
+        )  # 故意没有 __init__.py
+        strict = call_cli(["-p", str(root), "validate", DEMO])
+        lenient = call_cli(["-p", str(root), "--lenient", "validate", DEMO])
+    check(strict[0] == 1, f"缺 __init__.py 时严格模式应 exit 1，实际 {strict[0]}")
+    check(
+        "[插件加载失败]" in strict[2] and "缺少 __init__.py" in strict[2],
+        f"严格模式应报结构错误：{strict[2]!r}",
+    )
+    check(lenient[0] == 0, f"带 --lenient 应 exit 0，实际 {lenient[0]}；stderr：{lenient[2]!r}")
+    check("[校验通过]" in lenient[1], f"--lenient 应继续完成校验：{lenient[1]!r}")
+
+
+def case_lenient_conflict_still_hard():
+    with tempfile.TemporaryDirectory(prefix="engine_cli_lenient_") as tmp:
+        root = Path(tmp)
+        dir_a = root / "a"
+        dir_b = root / "b"
+        write_plugin(
+            dir_a, "dup", {"__init__.py": "", "components.py": plugin_source("dup")}
+        )
+        write_plugin(
+            dir_b, "dup", {"__init__.py": "", "components.py": plugin_source("dup")}
+        )
+        code, out, err = call_cli(
+            ["-p", str(dir_a), "-p", str(dir_b), "--lenient", "validate", DEMO]
+        )
+    check(code == 1, f"--lenient 下同名冲突仍应 exit 1，实际 {code}")
+    check("插件名重复" in err, f"stderr 应报同名冲突：{err!r}")
+    check(re.search(r"[A-Za-z]:[\\/]", err) is None, f"冲突文案不能含盘符路径：{err!r}")
+    check("\\\\" not in err, f"冲突文案不能含 UNC 前缀：{err!r}")
+    check(str(dir_a.resolve()) not in err, f"冲突文案不能含宿主机目录：{err!r}")
+    check(str(dir_b.resolve()) not in err, f"冲突文案不能含宿主机目录：{err!r}")
+
+
 CASES = [
     ("_force_utf8 调用 reconfigure(utf-8, replace)", case_force_utf8_reconfigure),
     ("_force_utf8 对没有 reconfigure 的流不抛异常", case_force_utf8_without_reconfigure),
@@ -397,9 +594,17 @@ CASES = [
     ("-e 写在子命令前后结果一致", case_env_option_before_after),
     ("-e 混写合并且同名后者覆盖", case_env_option_mixed_order),
     ("-e 在三个子命令后都被接受", case_env_option_after_all_subcommands),
-    ("-e 缺 = 时 exit 1", case_env_option_invalid),
+    ("-e 缺 = 时 exit 1（带/不带 --json-out）", case_env_option_invalid),
     ("env 三级优先级：命令行 > 工作流 > 启动值", case_env_priority),
     ("plugins 子命令列出插件与组件", case_plugins_command),
+    ("--json-out run 成功写五字段", case_json_out_run_ok),
+    ("--json-out validate 成功写四字段", case_json_out_validate_ok),
+    ("--json-out 执行期失败也写文件", case_json_out_execution_failure),
+    ("--json-out 校验失败写空 nodes/order", case_json_out_validation_failure),
+    ("--json-out 原子写无 *.tmp-* 残留", case_json_out_atomic_no_leftovers),
+    ("--json 旧参数与 plugins --json-out 均 rc2", case_json_flag_rejected),
+    ("--lenient 缺 __init__.py：严格 rc1 / 宽容 rc0", case_lenient_bad_plugin),
+    ("--lenient 同名冲突仍 rc1 且文案无绝对路径", case_lenient_conflict_still_hard),
 ]
 
 
