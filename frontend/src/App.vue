@@ -23,6 +23,7 @@ import {
   fetchPlugins,
   fetchProject,
   payloadErrors,
+  publishFlow,
   runWorkflow,
   startDebugSession,
   stopDebugSession,
@@ -35,6 +36,8 @@ import { EMPTY_VIEW, appendLog, applyState, isBusy } from './debug/model.js'
 import { isFlowPath, normalizePath, titleFromPath } from './documents'
 import { useFileSync, versionFromSave } from './fileWatch'
 import { normalizeProject } from './project'
+import { canPublishFlow, publishOutcome } from './publish'
+import { typeColorMap } from './types'
 import {
   canGroup,
   commonParent,
@@ -60,21 +63,6 @@ import { buildNodeData, missingNodeData, planImport } from './importWorkflow'
 import { buildWorkflow as modelBuildWorkflow } from './model'
 import { trackPointer } from './pointer'
 import { envError, envToRows } from './workflow'
-
-const TYPE_COLORS = [
-  '#409eff',
-  '#67c23a',
-  '#e6a23c',
-  '#f56c6c',
-  '#9b59b6',
-  '#16a085',
-  '#d35400',
-  '#2c3e50',
-  '#c0392b',
-  '#2980b9',
-  '#8e44ad',
-  '#b8860b',
-]
 
 const plugins = ref([])
 const typeDescs = ref({})
@@ -111,6 +99,8 @@ const leftView = ref('explorer')
 const docs = ref([])
 const activeId = ref(null)
 const saving = ref(false)
+const publishing = ref(false)
+const publishInfo = ref(null) // 发布结果：{ ok, uuid, text }，显示在顶栏下面的提示条里
 
 const activeDoc = computed(() => docs.value.find((doc) => doc.id === activeId.value) || null)
 
@@ -512,6 +502,22 @@ const dirty = computed(() => {
   return Boolean(doc && doc.kind === 'flow' && doc.savedSignature !== contentSignature.value)
 })
 
+// 发布打包的是磁盘上的文件：有未保存改动、正在保存或正在发布时都不让点
+const canPublish = computed(() =>
+  canPublishFlow(activeDoc.value, {
+    dirty: dirty.value,
+    saving: saving.value,
+    publishing: publishing.value,
+  }),
+)
+
+const publishHint = computed(() => {
+  const doc = activeDoc.value
+  if (!doc || doc.kind !== 'flow') return '先打开一个流程图再发布'
+  if (dirty.value) return '当前图有未保存的改动，先保存再发布'
+  return '把当前图和插件发布到运行平台'
+})
+
 // 流程图文档才轮询磁盘版本；未保存的改动会在重载确认里明说会丢
 const {
   changed: diskChanged,
@@ -839,6 +845,32 @@ async function doRun() {
   }
 }
 
+async function doPublish() {
+  const doc = activeDoc.value
+  if (!doc || !canPublish.value) return
+  publishing.value = true
+  publishInfo.value = null
+  try {
+    publishInfo.value = publishOutcome(await publishFlow(doc.path))
+  } catch (err) {
+    // 报文错误（400）与网络错误：错误消息本身就是给人看的
+    publishInfo.value = { ok: false, uuid: '', text: err.message }
+  } finally {
+    publishing.value = false
+  }
+}
+
+async function copyPublishUuid() {
+  const uuid = publishInfo.value?.uuid
+  if (!uuid) return
+  try {
+    await navigator.clipboard.writeText(uuid)
+    ElMessage.success('uuid 已复制')
+  } catch {
+    ElMessage.warning('复制失败，请手动选中 uuid')
+  }
+}
+
 // ---- 调试会话 ----------------------------------------------------------
 
 function onDebugState(state) {
@@ -1001,14 +1033,7 @@ async function loadPlugins() {
     const data = await fetchPlugins()
     plugins.value = data.plugins
     typeDescs.value = data.typeDescs
-
-    const colors = {}
-    Object.keys(data.typeLabels)
-      .sort()
-      .forEach((typeId, index) => {
-        colors[typeId] = TYPE_COLORS[index % TYPE_COLORS.length]
-      })
-    typeColors.value = colors
+    typeColors.value = typeColorMap(Object.keys(data.typeLabels))
   } catch (err) {
     ElMessage.error(`加载插件失败：${err.message}（确认项目服务仍在运行）`)
   }
@@ -1078,6 +1103,16 @@ onBeforeUnmount(() => {
         {{ debugActive ? '结束调试' : '调试' }}
       </el-button>
 
+      <el-button
+        size="small"
+        :loading="publishing"
+        :disabled="!canPublish"
+        :title="publishHint"
+        @click="doPublish"
+      >
+        发布
+      </el-button>
+
       <div class="spacer"></div>
 
       <el-button size="small" :disabled="!project || !project.launcher" @click="openLauncher">
@@ -1095,6 +1130,26 @@ onBeforeUnmount(() => {
         {{ serverOnline === null ? '检测后端…' : serverOnline ? '后端在线' : '后端未连接' }}
       </el-tag>
     </header>
+
+    <div
+      v-if="publishInfo"
+      class="publish-bar"
+      :class="publishInfo.ok ? 'is-ok' : 'is-error'"
+      role="status"
+    >
+      <span class="publish-text">{{ publishInfo.text }}</span>
+      <el-button v-if="publishInfo.ok" size="small" plain @click="copyPublishUuid">
+        复制 uuid
+      </el-button>
+      <button
+        class="publish-close"
+        type="button"
+        aria-label="关闭发布提示"
+        @click="publishInfo = null"
+      >
+        ×
+      </button>
+    </div>
 
     <div v-if="projectDegraded" class="project-degraded" role="alert">
       <div class="degraded-text">插件加载失败，校验/运行/调试不可用；可删除冲突插件后重启项目。</div>
@@ -1254,6 +1309,47 @@ onBeforeUnmount(() => {
   color: #b88230;
   font-size: 12px;
   line-height: 18px;
+}
+
+.publish-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.publish-bar.is-ok {
+  background: #f0f9eb;
+  border-bottom-color: #c2e7b0;
+  color: #529b2e;
+}
+
+.publish-bar.is-error {
+  background: #fef0f0;
+  border-bottom-color: #fbc4c4;
+  color: #c45656;
+}
+
+.publish-text {
+  min-width: 0;
+  word-break: break-all;
+  user-select: all;
+}
+
+.publish-close {
+  flex: none;
+  margin-left: auto;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
 }
 
 .degraded-text {

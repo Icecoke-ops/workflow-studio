@@ -19,6 +19,7 @@
     GET  /api/stat        查项目内文件版本（?path=）
     POST /api/validate    校验工作流
     POST /api/run         校验并执行工作流
+    POST /api/publish     把当前图与插件打包发布到运行平台
     POST /api/file        写入文本文件 {path, text}
     POST /api/mkdir       新建目录 {path}
     POST /api/rename      同目录重命名 {path, new_name}
@@ -62,6 +63,7 @@ from .contract import (
     check_path_result,
     check_plugins,
     check_project,
+    check_publish,
     check_run,
     check_stat,
     check_tree,
@@ -70,6 +72,7 @@ from .contract import (
 )
 from .debug import DebugManager
 from .project import Project, ProjectError
+from .publish import PublishError, publish as publish_flow
 from .runner import EngineRunner
 from .sanitize import sanitize
 
@@ -143,6 +146,14 @@ class EngineService(ApiService):
             }
         with self._run_lock:
             return self._runner.execute("run", workflow)
+
+    def publish(self, flow):
+        root = str(self._project.root)
+        try:
+            meta = publish_flow(self._project, flow)
+        except (PublishError, ProjectError) as exc:
+            return check_publish(fail([sanitize(str(exc), root)]))
+        return check_publish({"ok": True, "errors": [], **meta})
 
     # -- 项目与文件 ------------------------------------------------------
     def project(self):
@@ -316,6 +327,7 @@ class StudioHandler(StudioHTTPHandler):
         if path not in (
             "/api/validate",
             "/api/run",
+            "/api/publish",
             "/api/debug/start",
             "/api/debug/stop",
             "/api/file",
@@ -364,6 +376,13 @@ class StudioHandler(StudioHTTPHandler):
             if rel is None:
                 return
             self._send_json(HTTPStatus.OK, service.delete(rel))
+            return
+
+        if path == "/api/publish":
+            flow = self._string_field(payload, "flow")
+            if flow is None:
+                return
+            self._send_json(HTTPStatus.OK, service.publish(flow))
             return
 
         if path == "/api/debug/stop":

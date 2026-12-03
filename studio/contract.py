@@ -41,6 +41,10 @@ class ApiService(ABC):
         """校验并执行，返回每个节点的耗时与输出预览。"""
 
     @abstractmethod
+    def publish(self, flow) -> dict:
+        """把项目内的图与插件打包提交到运行平台。"""
+
+    @abstractmethod
     def project(self) -> dict:
         """当前项目与插件加载概况。"""
 
@@ -240,6 +244,19 @@ def _check_errors(payload, what):
         or not all(isinstance(item, str) for item in errors)
     ):
         _fail(f"{what}: ok=false 时 errors 必须是非空字符串数组")
+
+
+def check_publish(payload):
+    """发布结果：成功带平台分配的 ``uuid`` 与初始 ``status``，失败带平台原文。"""
+    _expect_dict(payload, "publish")
+    if _expect_bool(payload, "ok"):
+        if not isinstance(payload.get("uuid"), str) or not payload["uuid"]:
+            _fail("publish.uuid 必须是非空字符串")
+        if not isinstance(payload.get("status"), str) or not payload["status"]:
+            _fail("publish.status 必须是非空字符串")
+    else:
+        _check_errors(payload, "publish")
+    return payload
 
 
 def check_debug_start(payload):

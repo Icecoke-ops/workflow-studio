@@ -1,5 +1,7 @@
 // 前端调 studio/server.py 的 HTTP 客户端；接口契约见 docs/CONTRACT.md 第 6 节。
 
+import { outputPreview, typeLabel } from './types.js'
+
 const BASE = '/api'
 
 async function request(path, options = {}) {
@@ -58,24 +60,37 @@ function normalizePlugins(data) {
   const typeLabels = {}
   const typeDescs = {}
 
+  // 标准类型的显示名在 types.js 里定（std@array -> 数组），其它类型沿用后端短标签
+  const label = (typeId, fallback) => typeLabel(typeId, fallback || shortType(typeId))
+
   const plugins = (data.plugins || []).map((plugin) => {
     for (const entry of plugin.types || []) {
       typeDescs[entry.id] = entry.desc
-      typeLabels[entry.id] = shortType(entry.id)
+      typeLabels[entry.id] = label(entry.id)
     }
 
     const components = (plugin.components || []).map((component) => {
-      // 端口 schema 里带了后端算好的短名，优先用它，和 registry.short_type 保一致
-      for (const spec of Object.values(component.input_schema || {})) {
-        ;(spec.types || []).forEach((typeId, index) => {
-          const label = spec.type_labels?.[index]
-          if (label) typeLabels[typeId] = label
+      const inputs = {}
+      for (const [port, spec] of Object.entries(component.input_schema || {})) {
+        const types = spec.types || []
+        const labels = types.map((typeId, index) => {
+          const text = label(typeId, spec.type_labels?.[index])
+          typeLabels[typeId] = text
+          return text
         })
+        inputs[port] = types.length ? { ...spec, type_labels: labels } : spec
       }
-      for (const spec of Object.values(component.output_schema || {})) {
-        if (spec.type && spec.type_label) typeLabels[spec.type] = spec.type_label
+      const outputs = {}
+      for (const [port, spec] of Object.entries(component.output_schema || {})) {
+        if (!spec.type) {
+          outputs[port] = spec
+          continue
+        }
+        const text = label(spec.type, spec.type_label)
+        typeLabels[spec.type] = text
+        outputs[port] = { ...spec, type_label: text }
       }
-      return { plugin: plugin.name, ...component }
+      return { plugin: plugin.name, ...component, input_schema: inputs, output_schema: outputs }
     })
 
     return { ...plugin, components }
@@ -107,7 +122,7 @@ export async function runWorkflow(workflow) {
   const nodes = data.nodes.map((node) => ({
     ...node,
     failed: node.error !== null,
-    outputs: Object.entries(node.outputs).map(([port, text]) => ({ port, text })),
+    outputs: Object.entries(node.outputs).map(([port, value]) => ({ port, text: outputPreview(value) })),
   }))
   return {
     ...data,
@@ -135,6 +150,14 @@ export async function stopDebugSession(session) {
 /** 当前项目：{ok, root, name, launcher, plugins, skipped}。 */
 export async function fetchProject() {
   return request('/project')
+}
+
+/** 把项目内的图发布到运行平台：{ok, errors, uuid, status}。flow 是项目内相对路径。 */
+export async function publishFlow(flow) {
+  return request('/publish', {
+    method: 'POST',
+    body: JSON.stringify({ flow }),
+  })
 }
 
 /** 列项目内一层目录；path 是项目内相对路径，'' 表示项目根。 */

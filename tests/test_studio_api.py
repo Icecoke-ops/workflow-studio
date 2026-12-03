@@ -6,6 +6,8 @@
 """
 
 import csv
+import http.client
+import io
 import json
 import os
 import random
@@ -20,6 +22,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,13 +33,16 @@ from engine import __version__ as ENGINE_VERSION  # noqa: E402
 from engine.loader import DEFAULT_DIR  # noqa: E402
 from engine.registry import Registry  # noqa: E402
 from studio import debug as debug_module  # noqa: E402
+from studio import publish as publish_module  # noqa: E402
 from studio import server as server_module  # noqa: E402
 from studio.contract import (  # noqa: E402
     ApiService,
+    ContractError,
     check_debug_start,
     check_debug_stop,
     check_health,
     check_plugins,
+    check_publish,
     check_run,
     check_validate,
 )
@@ -171,6 +178,40 @@ class Api:
         return status, content_type, json.loads(body)
 
 
+class StubPlatform(ThreadingHTTPServer):
+    """假平台：只收 POST /api/graphs，记录请求体，按 reply 回包。"""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class StubPlatformHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        self.server.calls.append(
+            (self.path, self.headers.get("Content-Type"), self.rfile.read(length))
+        )
+        status, payload = self.server.reply
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def start_stub_platform(reply):
+    """在回环随机端口起一个只回固定包的平台，用来验证 Studio 真的发了 HTTP。"""
+    server = StubPlatform(("127.0.0.1", 0), StubPlatformHandler)
+    server.reply = reply
+    server.calls = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
 def start_studio(project_dir, *, extra_args=(), cwd=None, env=None):
     """起一个真实项目服务并等到 health 就绪。"""
     port = free_port()
@@ -254,8 +295,8 @@ def main():
         check(
             body["ok"] is True
             and body["engine"] == ENGINE_VERSION
-            and body["plugins"] == 6
-            and body["components"] == 27,
+            and body["plugins"] == 7
+            and body["components"] == 34,
             f"健康检查 {body}（engine {ENGINE_VERSION}）",
         )
         check(check_health(body) == body, "health 响应通过 check_health")
@@ -265,12 +306,13 @@ def main():
         plugins = {item["name"]: item for item in body["plugins"]}
         check(
             status == 200
-            and set(plugins) == {"std", "core", "fileio", "ml", "split", "table"},
+            and set(plugins)
+            == {"std", "dataio", "dataset", "eval", "feature", "ml", "table"},
             f"插件 {sorted(plugins)}",
         )
         check(check_plugins(body) == body, "plugins 响应通过 check_plugins")
         total = sum(len(item["components"]) for item in plugins.values())
-        check(total == 27, f"组件数 {total}")
+        check(total == 34, f"组件数 {total}")
 
         std = plugins["std"]
         check(
@@ -279,7 +321,7 @@ def main():
             and std["components"] == [],
             f"std 是内置伪插件：v{std['version']} / {std['title']} / components={std['components']}",
         )
-        check(len(std["types"]) == 5, f"std 带出 5 个标准类型：{[t['id'] for t in std['types']]}")
+        check(len(std["types"]) == 6, f"std 带出 6 个标准类型：{[t['id'] for t in std['types']]}")
         std_types = {t["id"]: t["desc"] for t in std["types"]}
         check(
             "std_1.0@table" in std_types
@@ -293,13 +335,21 @@ def main():
             f"std 来源 {registry.plugins['std'].source}",
         )
         linear = next(c for c in plugins["ml"]["components"] if c["name"] == "LinearRegression")
-        data_port = linear["input_schema"]["data"]
+        x_port = linear["input_schema"]["x"]
         check(
-            data_port["types"] == ["std_1.0@table"]
-            and data_port["type_labels"] == ["std@table"]
-            and data_port["required"] is True
-            and data_port["title"] == "训练数据",
-            f"ml.LinearRegression.input_schema.data = {data_port}",
+            x_port["types"] == ["std_1.0@array"]
+            and x_port["type_labels"] == ["std@array"]
+            and x_port["required"] is True
+            and x_port["title"] == "特征矩阵",
+            f"ml.LinearRegression.input_schema.x = {x_port}",
+        )
+        y_port = linear["input_schema"]["y"]
+        check(
+            y_port["types"] == ["std_1.0@array"]
+            and y_port["type_labels"] == ["std@array"]
+            and y_port["required"] is True
+            and y_port["title"] == "目标向量",
+            f"ml.LinearRegression.input_schema.y = {y_port}",
         )
         model_port = linear["output_schema"]["model"]
         check(
@@ -312,29 +362,33 @@ def main():
             select["config_schema"]["columns"]["type"] == "array",
             f"table.SelectColumns.columns 是数组：{select['config_schema']['columns']}",
         )
-        split_xy = next(c for c in plugins["split"]["components"] if c["name"] == "SplitXY")
+        split_xy = next(
+            c for c in plugins["dataset"]["components"] if c["name"] == "SplitXY"
+        )
         check(
             split_xy["input_schema"]["data"]["types"] == ["std_1.0@table"]
-            and split_xy["output_schema"]["x"]["type"] == "std_1.0@table"
-            and split_xy["output_schema"]["y"]["type"] == "std_1.0@table",
-            "split.SplitXY 输入 data、输出 x/y 都是 std@table",
+            and split_xy["output_schema"]["x"]["type"] == "std_1.0@array"
+            and split_xy["output_schema"]["y"]["type"] == "std_1.0@array",
+            "dataset.SplitXY 输入 data@table、输出 x/y 都是 std@array",
         )
-        load_csv = next(c for c in plugins["fileio"]["components"] if c["name"] == "LoadCSV")
+        load_csv = next(
+            c for c in plugins["dataio"]["components"] if c["name"] == "LoadCSV"
+        )
         check(
             load_csv["input_schema"] == {}
             and load_csv["output_schema"]["table"]["type"] == "std_1.0@table",
-            "fileio.LoadCSV 无输入、输出 table（std@table）",
+            "dataio.LoadCSV 无输入、输出 table（std@table）",
         )
-        predict = next(c for c in plugins["core"]["components"] if c["name"] == "PredictModel")
+        predict = next(c for c in plugins["ml"]["components"] if c["name"] == "PredictModel")
         check(
             predict["input_schema"]["model"]["types"] == ["std_1.0@model"]
-            and predict["input_schema"]["data"]["types"] == ["std_1.0@table"]
-            and predict["output_schema"]["predictions"]["type"] == "std_1.0@table",
-            "core.PredictModel 端口全部指向 std 类型",
+            and predict["input_schema"]["x"]["types"] == ["std_1.0@array"]
+            and predict["output_schema"]["predictions"]["type"] == "std_1.0@array",
+            "ml.PredictModel 端口全部指向 std 类型",
         )
         check(
-            predict["output_schema"]["predictions"]["type_label"] == "std@table",
-            "core.PredictModel.predictions 的 type_label = std@table",
+            predict["output_schema"]["predictions"]["type_label"] == "std@array",
+            "ml.PredictModel.predictions 的 type_label = std@array",
         )
         original = registry.components[("ml", "LinearRegression")]
         check(linear["config_schema"] == original.config_schema, "config_schema 原样返回")
@@ -381,7 +435,7 @@ def main():
             all(isinstance(n["ms"], (int, float)) and n["ms"] >= 0 for n in nodes),
             "每个节点都带毫秒耗时",
         )
-        check(nodes[2]["outputs"]["model"], "n3 输出 model 预览非空")
+        check(nodes[3]["outputs"]["model"], "n4 输出 model 预览非空")
         check(nodes[4]["outputs"]["predictions"], "n5 输出 predictions 预览非空")
         metrics = nodes[5]["outputs"]["metrics"]
         match = re.search(r"\br2\s+([0-9.]+)", metrics)
@@ -416,23 +470,22 @@ def main():
 
         # 6) 执行期异常：200 + ok:false，已完成的节点照常返回
         broken = json.loads(json.dumps(raw))
-        broken["nodes"][5]["config"]["target"] = "nope"
+        # n2 的特征列改成不存在的列 → 执行期在 SplitXY 报「列不存在」，n1 已完成。
+        broken["nodes"][1]["config"]["feature"] = ["nope"]
         status, _, body = api.json("/api/run", {"workflow": broken})
         check(status == 200 and body["ok"] is False, "执行期异常返回 200 + ok:false")
         check(bool(body["errors"]), "执行失败时 errors 非空")
         check(check_run(body) == body, "run 失败响应通过 check_run")
         check_run_resources(body, "run 执行期失败")
         joined = " | ".join(body["errors"])
-        check("n6" in joined and "列不存在" in joined, f"错误信息带节点与原因：{joined}")
+        check("n2" in joined and "列不存在" in joined, f"错误信息带节点与原因：{joined}")
         by_id = {n["id"]: n for n in body["nodes"]}
         check(
-            set(by_id) == {"n1", "n2", "n3", "n4", "n5", "n6"},
-            f"已完成节点仍在：{sorted(by_id)}",
+            set(by_id) == {"n1", "n2"},
+            f"已完成节点 + 失败节点仍在：{sorted(by_id)}",
         )
         check(by_id["n1"]["error"] is None and by_id["n1"]["outputs"]["table"], "n1 结果保留")
-        check(by_id["n3"]["outputs"]["model"], "n3 结果保留")
-        check(by_id["n5"]["outputs"]["predictions"], "n5 结果保留")
-        check(by_id["n6"]["error"] is not None, "n6 标记失败原因")
+        check(by_id["n2"]["error"] is not None, "n2 标记失败原因")
 
         # 7) 环境变量只进子进程：A 带 env，B 不带；父进程环境不被污染
         for key in ("STUDIO_ENV_TEST", "workflow", "run_id"):
@@ -864,7 +917,7 @@ def main():
         try:
             probe_health = wait_health(f"http://127.0.0.1:{probe_port}", timeout=10)
             check(
-                probe_health is not None and probe_health["plugins"] == 7,
+                probe_health is not None and probe_health["plugins"] == 8,
                 f"探针 Studio 健康检查 {probe_health}",
             )
             probe_api = Api(f"http://127.0.0.1:{probe_port}")
@@ -1094,8 +1147,8 @@ def main():
         try:
             rel_health = wait_health(f"http://127.0.0.1:{rel_port}", timeout=10)
             check(
-                rel_health is not None and rel_health["plugins"] == 7,
-                f"启动目录 Studio 用相对插件目录加载到 7 个插件：{rel_health}",
+                rel_health is not None and rel_health["plugins"] == 8,
+                f"启动目录 Studio 用相对插件目录加载到 8 个插件：{rel_health}",
             )
             rel_api = Api(f"http://127.0.0.1:{rel_port}")
             status, _, body = rel_api.json("/api/run", {"workflow": rel_workflow})
@@ -1158,7 +1211,7 @@ def main():
             f"project 形状 {body}",
         )
         check(
-            body["plugins"] == {"global": 5, "project": 0}
+            body["plugins"] == {"global": 6, "project": 0}
             and body["skipped"] == []
             and body["errors"] == [],
             f"project 插件概况 {body['plugins']} / skipped={body['skipped']}",
@@ -1729,13 +1782,13 @@ def main():
                 f"项目 plugins 里的非插件目录进 skipped：{body['skipped']}",
             )
             check(
-                body["plugins"] == {"global": 5, "project": 0},
+                body["plugins"] == {"global": 6, "project": 0},
                 f"根下 zip 不参与扫描，全局插件照常加载：{body['plugins']}",
             )
             status, _, health_body = unrelated_api.json("/api/health")
             check(
-                health_body["plugins"] == 6,
-                f"跳过非插件目录后仍是 6 个插件（std + 全局 5）：{health_body}",
+                health_body["plugins"] == 7,
+                f"跳过非插件目录后仍是 7 个插件（std + 全局 6）：{health_body}",
             )
         finally:
             if unrelated_studio is not None:
@@ -1743,7 +1796,7 @@ def main():
 
         # 33) 与全局插件同名：project() ok:false、计数 0，文件接口照常
         conflict_project = temp / "conflict_project"
-        shutil.copytree(DEFAULT_DIR / "core", conflict_project / "plugins" / "core")
+        shutil.copytree(DEFAULT_DIR / "dataio", conflict_project / "plugins" / "dataio")
         conflict_studio = None
         try:
             conflict_studio, conflict_api, _ = start_studio(conflict_project)
@@ -1759,13 +1812,16 @@ def main():
                 f"冲突时 project ok:false：{joined}",
             )
             check("插件名重复" in joined, f"错误含插件名重复：{joined}")
-            check("core" in joined, f"错误含插件名：{joined}")
+            check("dataio" in joined, f"错误含插件名：{joined}")
             check(
                 not re.search(r"[A-Za-z]:[\\/]", joined),
                 f"冲突文案不能含盘符路径：{joined}",
             )
             check("\\\\" not in joined, f"冲突文案不能含 UNC 前缀：{joined}")
-            for path in (DEFAULT_DIR / "core", conflict_project / "plugins" / "core"):
+            for path in (
+                DEFAULT_DIR / "dataio",
+                conflict_project / "plugins" / "dataio",
+            ):
                 check(
                     str(path.resolve()) not in joined,
                     f"冲突文案不能含宿主机路径 {path}：{joined}",
@@ -1797,14 +1853,14 @@ def main():
             "nodes": [
                 {
                     "id": "n1",
-                    "plugin": "fileio",
+                    "plugin": "dataio",
                     "component": "LoadCSV",
                     "config": {"path": "data.csv"},
                     "inputs": {},
                 },
                 {
                     "id": "n2",
-                    "plugin": "fileio",
+                    "plugin": "dataio",
                     "component": "SaveCSV",
                     "config": {"path": out_name},
                     "inputs": {"data": {"from": "n1", "port": "table"}},
@@ -1888,7 +1944,314 @@ def main():
         check(wrap.returncode == 0, f"进程正常退出（exit {wrap.returncode}）")
         check(not port_file.exists(), "正常退出后端口文件已删除")
 
-        # 36) 批 3 起不带 --serve 的 `python -m studio` 是 launcher 默认入口，
+        # 36) /api/publish：真发 HTTP 到平台；zip = flow.json + 已加载插件的全集
+        flow_rel = "flows/publish_demo.flow"
+        publish_doc = {
+            "name": "publish_demo",
+            "nodes": [
+                {
+                    "id": "n1",
+                    "plugin": "dataio",
+                    "component": "LoadCSV",
+                    "config": {"path": "data.csv"},
+                    "inputs": {},
+                }
+            ],
+        }
+        publish_path = workspace / flow_rel
+        publish_path.parent.mkdir(parents=True, exist_ok=True)
+        publish_text = json.dumps(publish_doc, ensure_ascii=False, indent=2)
+        publish_path.write_text(publish_text, encoding="utf-8")
+
+        stub, stub_base = start_stub_platform(
+            (
+                201,
+                {
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "status": "initializing",
+                },
+            )
+        )
+        saved_platform = os.environ.get("STUDIO_PLATFORM_URL")
+        os.environ["STUDIO_PLATFORM_URL"] = stub_base
+        try:
+            status, _, body = api.json("/api/publish", {"flow": flow_rel})
+            check(
+                status == 200
+                and body["ok"] is True
+                and body["errors"] == []
+                and body["uuid"] == "11111111-2222-3333-4444-555555555555"
+                and body["status"] == "initializing",
+                f"publish 成功时透传平台 201 的 uuid/status：{body}",
+            )
+            check(len(stub.calls) == 1, f"Studio 真向平台发了一次请求：{len(stub.calls)}")
+            path, content_type, raw = stub.calls[0]
+            check(
+                path == "/api/graphs" and content_type == "application/zip",
+                f"平台请求形状：{path} {content_type}",
+            )
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                names = archive.namelist()
+                check(
+                    archive.read("flow.json") == publish_path.read_bytes(),
+                    "zip 里的 flow.json 与项目内图文件逐字一致",
+                )
+                packages = {
+                    name.split("/")[1] for name in names if name.startswith("plugins/")
+                }
+                check(
+                    packages
+                    == {"dataio", "dataset", "eval", "feature", "ml", "table"},
+                    f"zip 打包全部已加载插件（不含 builtin std）：{sorted(packages)}",
+                )
+                check(
+                    "plugins/std/components.py" not in names,
+                    "内置 std 不是目录插件，不打进 zip",
+                )
+                check(
+                    all(
+                        "__pycache__" not in name and not name.endswith(".pyc")
+                        for name in names
+                    ),
+                    "zip 不含 __pycache__ / .pyc",
+                )
+                check(all("\\" not in name for name in names), "zip 成员名统一用 /")
+                check(
+                    archive.read("plugins/dataio/components.py")
+                    == (DEFAULT_DIR / "dataio" / "components.py").read_bytes(),
+                    "插件文件按目录原样打包",
+                )
+
+            # 36a) 启动后新建插件：发布按磁盘重扫，不用 registry 快照
+            write_plugin(
+                workspace / "plugins",
+                "newplug",
+                {"__init__.py": "", "components.py": plugin_source("newplug")},
+            )
+            check(
+                "newplug" not in service.registry.plugins,
+                "父进程 registry 仍是启动快照（看不到新插件）",
+            )
+            status, _, body = api.json("/api/publish", {"flow": flow_rel})
+            check(
+                status == 200 and body["ok"] is True and body["errors"] == [],
+                f"启动后新建的插件也能发布：{body}",
+            )
+            with zipfile.ZipFile(io.BytesIO(stub.calls[-1][2])) as archive:
+                names = archive.namelist()
+                packages = {
+                    name.split("/")[1] for name in names if name.startswith("plugins/")
+                }
+                check(
+                    packages
+                    == {
+                        "dataio",
+                        "dataset",
+                        "eval",
+                        "feature",
+                        "ml",
+                        "newplug",
+                        "table",
+                    },
+                    f"发布按磁盘重扫，新插件进包：{sorted(packages)}",
+                )
+                check(
+                    "plugins/newplug/components.py" in names,
+                    "新插件源码在 zip 里",
+                )
+
+            # 36b) junction / 符号链接不被跟随：不能把插件目录外的文件打进包
+            outside = temp / "outside_secret"
+            outside.mkdir()
+            (outside / "secret.txt").write_text("TOP-SECRET", encoding="utf-8")
+            link = workspace / "plugins" / "newplug" / "link"
+            if os.name == "nt":
+                made = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                check(made.returncode == 0, "应为 junction 用例创建链接")
+            else:
+                os.symlink(outside, link, target_is_directory=True)
+            try:
+                status, _, body = api.json("/api/publish", {"flow": flow_rel})
+                check(
+                    status == 200 and body["ok"] is True,
+                    f"插件目录里有链接时仍可发布：{body}",
+                )
+                with zipfile.ZipFile(io.BytesIO(stub.calls[-1][2])) as archive:
+                    linked = [
+                        name
+                        for name in archive.namelist()
+                        if "link" in name or "secret" in name
+                    ]
+                check(linked == [], f"链接指向的外部文件不能进 zip：{linked}")
+            finally:
+                if os.name == "nt":
+                    os.rmdir(link)
+                else:
+                    link.unlink()
+
+            # 36c) 大小上限在写入前生效：超限文件不会被先读进内存
+            big = workspace / "plugins" / "newplug" / "big.bin"
+            big.write_bytes(b"x" * (2 * 1024 * 1024))
+            written = []
+            original_write = zipfile.ZipFile.write
+
+            def recording_write(
+                self, filename, arcname=None, compress_type=None, compresslevel=None
+            ):
+                written.append(arcname)
+                return original_write(self, filename, arcname, compress_type, compresslevel)
+
+            saved_max = publish_module.MAX_ZIP_BYTES
+            publish_module.MAX_ZIP_BYTES = 1024 * 1024
+            zipfile.ZipFile.write = recording_write
+            try:
+                status, _, body = api.json("/api/publish", {"flow": flow_rel})
+            finally:
+                zipfile.ZipFile.write = original_write
+                publish_module.MAX_ZIP_BYTES = saved_max
+                big.unlink()
+            check(
+                status == 200
+                and body["ok"] is False
+                and "超过平台大小上限" in body["errors"][0],
+                f"超过上限给明确错误：{body}",
+            )
+            check(
+                all("big.bin" not in str(arcname or "") for arcname in written),
+                "超限文件在写入前被拒（没有先读进内存）",
+            )
+
+            stub.reply = (409, {"ok": False, "error": "图数量已达上限（16）"})
+            status, _, body = api.json("/api/publish", {"flow": flow_rel})
+            check(
+                status == 200
+                and body["ok"] is False
+                and body["errors"] == ["图数量已达上限（16）"],
+                f"平台错误原文透传成 Studio 的 ok:false：{body}",
+            )
+
+            closed_port = free_port()
+            os.environ["STUDIO_PLATFORM_URL"] = f"http://127.0.0.1:{closed_port}"
+            status, _, body = api.json("/api/publish", {"flow": flow_rel})
+            message = body["errors"][0] if body.get("errors") else ""
+            check(
+                status == 200
+                and body["ok"] is False
+                and message.startswith("无法连接平台")
+                and str(closed_port) in message
+                and "Traceback" not in message,
+                f"平台未起给可读错误、不透 traceback：{message}",
+            )
+
+            status, _, body = api.json("/api/publish", {"flow": "nope.flow"})
+            check(
+                status == 200
+                and body["ok"] is False
+                and "图文件不存在" in body["errors"][0],
+                f"图文件不存在给明确错误：{body}",
+            )
+            status, _, body = api.json("/api/publish", {"flow": "../escape.flow"})
+            check(
+                status == 200 and body["ok"] is False and ".." in body["errors"][0],
+                f"越界图路径被拒绝：{body}",
+            )
+            status, _, body = api.json("/api/publish", {})
+            check(
+                status == 400 and body["errors"] == ["请求体缺少 flow 字符串"],
+                f"缺 flow 回 400：{status} {body}",
+            )
+
+            # 36d) 超时/HTTPException：可读错误，不落 500
+            saved_urlopen = publish_module.urllib.request.urlopen
+
+            def raise_read_timeout(request, timeout=None):
+                raise TimeoutError("timed out")
+
+            publish_module.urllib.request.urlopen = raise_read_timeout
+            try:
+                body = service.publish(flow_rel)
+            finally:
+                publish_module.urllib.request.urlopen = saved_urlopen
+            check(
+                body["ok"] is False and "平台接收超时，结果未知" in body["errors"][0],
+                f"读超时说明结果未知：{body}",
+            )
+
+            def raise_connect_timeout(request, timeout=None):
+                raise urllib.error.URLError(TimeoutError("timed out"))
+
+            publish_module.urllib.request.urlopen = raise_connect_timeout
+            try:
+                body = service.publish(flow_rel)
+            finally:
+                publish_module.urllib.request.urlopen = saved_urlopen
+            check(
+                body["ok"] is False and "平台连接超时，结果未知" in body["errors"][0],
+                f"连接超时文案与读超时分开：{body}",
+            )
+
+            def raise_bad_status(request, timeout=None):
+                raise http.client.BadStatusLine("garbage")
+
+            publish_module.urllib.request.urlopen = raise_bad_status
+            try:
+                body = service.publish(flow_rel)
+            finally:
+                publish_module.urllib.request.urlopen = saved_urlopen
+            check(
+                body["ok"] is False
+                and "平台响应异常（BadStatusLine），结果未知" in body["errors"][0],
+                f"HTTPException 回 Studio 错误形状而不是 500：{body}",
+            )
+
+            # 36e) publish 的 ProjectError 也要脱敏（resolve 的 OSError 可能带绝对路径）
+            saved_publish_flow = server_module.publish_flow
+
+            def raise_project_error(project, flow):
+                raise ProjectError(f"无法解析路径 {flow!r}：{workspace / 'bad'}")
+
+            server_module.publish_flow = raise_project_error
+            try:
+                body = service.publish(flow_rel)
+            finally:
+                server_module.publish_flow = saved_publish_flow
+            message = body["errors"][0] if body.get("errors") else ""
+            check(
+                body["ok"] is False
+                and "<project>" in message
+                and str(workspace) not in message
+                and not re.search(r"[A-Za-z]:[\\/]", message),
+                f"publish 的 ProjectError 也过脱敏：{message}",
+            )
+
+            for bad in (
+                {"ok": True, "errors": []},
+                {"ok": True, "errors": [], "uuid": "u"},
+                {"ok": True, "errors": [], "uuid": "", "status": "initializing"},
+                {"ok": False, "errors": []},
+            ):
+                try:
+                    check_publish(bad)
+                except ContractError:
+                    pass
+                else:
+                    raise AssertionError(f"check_publish 应拒绝畸形载荷：{bad}")
+            good = {"ok": True, "errors": [], "uuid": "u", "status": "initializing"}
+            check(check_publish(good) == good, "check_publish 接受合法载荷")
+        finally:
+            if saved_platform is None:
+                os.environ.pop("STUDIO_PLATFORM_URL", None)
+            else:
+                os.environ["STUDIO_PLATFORM_URL"] = saved_platform
+            stub.shutdown()
+            stub.server_close()
+
+        # 37) 批 3 起不带 --serve 的 `python -m studio` 是 launcher 默认入口，
         # 不再是「退出 1 并提示用 --serve」；该入口由 tests/test_launcher.py 覆盖。
         print("\nALL OK")
         return 0
