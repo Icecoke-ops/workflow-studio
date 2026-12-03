@@ -102,22 +102,26 @@ def case_good_plugin_loads():
 
 
 def case_real_plugins_load():
-    core = load_only(ROOT / "plugins" / "core")
-    check(core.name == "core", f"core 插件名不对：{core.name!r}")
-    check(core.version == "1.0", f"core 版本不对：{core.version!r}")
-    check(len(core.components) == 1, f"core 应有 1 个组件：{core.components}")
-
-    fileio = load_only(ROOT / "plugins" / "fileio")
-    check(fileio.name == "fileio", f"fileio 插件名不对：{fileio.name!r}")
-    check(len(fileio.components) == 5, f"fileio 应有 5 个组件：{fileio.components}")
+    dataio = load_only(ROOT / "plugins" / "dataio")
+    check(dataio.name == "dataio", f"dataio 插件名不对：{dataio.name!r}")
+    check(dataio.version == "1.0", f"dataio 版本不对：{dataio.version!r}")
+    check(len(dataio.components) == 9, f"dataio 应有 9 个组件：{dataio.components}")
 
     table = load_only(ROOT / "plugins" / "table")
     check(table.name == "table", f"table 插件名不对：{table.name!r}")
     check(len(table.components) == 11, f"table 应有 11 个组件：{table.components}")
 
-    split = load_only(ROOT / "plugins" / "split")
-    check(split.name == "split", f"split 插件名不对：{split.name!r}")
-    check(len(split.components) == 2, f"split 应有 2 个组件：{split.components}")
+    dataset = load_only(ROOT / "plugins" / "dataset")
+    check(dataset.name == "dataset", f"dataset 插件名不对：{dataset.name!r}")
+    check(len(dataset.components) == 3, f"dataset 应有 3 个组件：{dataset.components}")
+
+    feature = load_only(ROOT / "plugins" / "feature")
+    check(feature.name == "feature", f"feature 插件名不对：{feature.name!r}")
+    check(len(feature.components) == 2, f"feature 应有 2 个组件：{feature.components}")
+
+    evaluator = load_only(ROOT / "plugins" / "eval")
+    check(evaluator.name == "eval", f"eval 插件名不对：{evaluator.name!r}")
+    check(len(evaluator.components) == 1, f"eval 应有 1 个组件：{evaluator.components}")
 
     ml = load_only(ROOT / "plugins" / "ml")
     check(ml.name == "ml", f"ml 插件名不对：{ml.name!r}")
@@ -129,11 +133,13 @@ def case_real_plugins_load():
         f"标准类型应内置：{sorted(registry.types)}",
     )
     check("std_1.0@model" in registry.types, "std_1.0@model 应内置")
+    check("std_1.0@array" in registry.types, "std_1.0@array 应内置")
     check(
-        sorted(registry.plugins) == ["core", "fileio", "ml", "split", "std", "table"],
+        sorted(registry.plugins)
+        == ["dataio", "dataset", "eval", "feature", "ml", "std", "table"],
         f"插件集合应含内置 std：{sorted(registry.plugins)}",
     )
-    check(len(registry.components) == 27, f"组件总数应为 27：{len(registry.components)}")
+    check(len(registry.components) == 34, f"组件总数应为 34：{len(registry.components)}")
 
 
 def case_impl_subpackage_import():
@@ -823,18 +829,20 @@ def case_reload_same_dir():
     first = Registry().load(ROOT / "plugins")
     second = Registry().load(ROOT / "plugins")
     check(
-        sorted(first.plugins) == ["core", "fileio", "ml", "split", "std", "table"],
+        sorted(first.plugins)
+        == ["dataio", "dataset", "eval", "feature", "ml", "std", "table"],
         f"第一次插件：{sorted(first.plugins)}",
     )
     check(
-        sorted(second.plugins) == ["core", "fileio", "ml", "split", "std", "table"],
+        sorted(second.plugins)
+        == ["dataio", "dataset", "eval", "feature", "ml", "std", "table"],
         f"第二次插件：{sorted(second.plugins)}",
     )
-    check(len(first.components) == 27, f"第一次组件数：{len(first.components)}")
-    check(len(second.components) == 27, f"第二次组件数：{len(second.components)}")
+    check(len(first.components) == 34, f"第一次组件数：{len(first.components)}")
+    check(len(second.components) == 34, f"第二次组件数：{len(second.components)}")
     check(first.types == second.types, "两次加载的类型集合应一致")
-    first_cls = first.get_component("fileio", "LoadCSV").cls
-    second_cls = second.get_component("fileio", "LoadCSV").cls
+    first_cls = first.get_component("dataio", "LoadCSV").cls
+    second_cls = second.get_component("dataio", "LoadCSV").cls
     check(
         first_cls is not second_cls,
         "同一目录重复 load 应真正重载：组件类不能是同一个对象",

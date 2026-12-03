@@ -63,12 +63,14 @@ def main():
 
         registry = Registry().load(ROOT / "plugins")
         check(
-            sorted(registry.plugins) == ["core", "fileio", "ml", "split", "std", "table"],
+            sorted(registry.plugins)
+            == ["dataio", "dataset", "eval", "feature", "ml", "std", "table"],
             f"插件集合 {sorted(registry.plugins)}",
         )
-        check(len(registry.components) == 27, f"组件数 {len(registry.components)}")
+        check(len(registry.components) == 34, f"组件数 {len(registry.components)}")
         check("std_1.0@model" in registry.types, "标准模型类型已注册")
         check("std_1.0@table" in registry.types, "标准表格类型已注册")
+        check("std_1.0@array" in registry.types, "标准数组类型已注册")
         check("std_1.0@model" in registry.models, "标准模型类型已绑定 PredictorModel")
 
         write_data(out_dir)
@@ -85,11 +87,14 @@ def main():
         )
 
         results = run(report.workflow, registry)
-        model = results["n3"].outputs["model"]
+        model = results["n4"].outputs["model"]
         check(isinstance(model, PredictorModel), "训练出的模型满足 PredictorModel 契约")
 
         predicted = results["n5"].outputs["predictions"]
-        check(len(predicted) == 40, f"测试集 40 行（200 行的 20%），实际 {len(predicted)}")
+        check(
+            predicted.shape == (40, 1),
+            f"测试集预测 40 行 1 列（200 行的 20%），实际 {predicted.shape}",
+        )
 
         metrics = results["n6"].outputs["metrics"].set_index("metric")["value"]
         check(float(metrics["r2"]) > 0.98, f"R2 = {float(metrics['r2']):.4f} > 0.98")
@@ -101,16 +106,16 @@ def main():
         check(len(written) == 6, f"写出指标表 {len(written)} 行（表头 + 5 行指标）")
 
         mismatch = json.loads(json.dumps(raw))
-        mismatch["nodes"][4]["inputs"]["model"] = {"from": "n1", "port": "table"}
-        expect_error(registry, mismatch, "类型不匹配", "把 table 接到 model 端口")
+        mismatch["nodes"][4]["inputs"]["x"] = {"from": "n1", "port": "table"}
+        expect_error(registry, mismatch, "类型不匹配", "把 table 接到 array 端口")
 
         bad_port = json.loads(json.dumps(raw))
         bad_port["nodes"][1]["inputs"]["data"] = {"from": "n1", "port": "nope"}
         expect_error(registry, bad_port, "没有输出端口", "引用不存在的输出端口")
 
         cyclic = json.loads(json.dumps(raw))
-        cyclic["nodes"][1]["inputs"]["data"] = {"from": "n5", "port": "predictions"}
-        expect_error(registry, cyclic, "环", "构造 n2 <-> n5 的环")
+        cyclic["nodes"][1]["inputs"]["data"] = {"from": "n6", "port": "metrics"}
+        expect_error(registry, cyclic, "环", "构造 n2 ← n6 的环")
 
         print("\nALL OK")
         return 0

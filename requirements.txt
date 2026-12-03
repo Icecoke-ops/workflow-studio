@@ -13,3 +13,11 @@ numpy
 openpyxl
 scikit-learn
 joblib
+
+# dataio 的数据库组件（Oracle / MySQL / SQL Server），锁在实测过的版本。
+# pyodbc 还需要系统里有 ODBC 驱动（Windows 上装 "ODBC Driver 17 for SQL Server"）；
+# oracledb 用 thin 模式，不需要 Oracle 客户端。
+oracledb==26.2.0
+PyMySQL==1.2.4
+pyodbc==5.3.0
+cryptography==51.0.0

@@ -3,14 +3,17 @@
 先把所有节点实例化好再开跑：初始化阶段的错误一次暴露，
 不会跑到一半才炸。
 
-带钩子的完整驱动是 :func:`execute`；:func:`run` 是 :class:`Execution` 的薄封装，
-留给「手里已经有校验过的 Workflow」的调用方（Studio、smoke、测试）。
+平台用法是 :func:`prepare` 建好实例常驻，:func:`run_once` 反复执行同一张图；
+:func:`execute` 是「准备 + 跑一轮 + 关实例」的完整驱动，CLI 与 Studio 走它；
+:func:`run` 是 :class:`Execution` 的薄封装，留给手里已有校验过的 Workflow 的调用方。
 """
 
 import os
 import time
 from dataclasses import dataclass
+from datetime import datetime
 
+from . import env as env_mod
 from . import hooks as hooks_mod
 from . import schema as schema_mod
 from .errors import ExecutionError, MissingInput, ValidationFailed
@@ -24,7 +27,7 @@ class NodeResult:
 
 
 class Execution:
-    """一次运行的完整状态：实例、输出堆、每个节点是否最新。"""
+    """一张图的常驻执行状态：实例、输出堆、每个节点是否最新；可反复 run_once。"""
 
     def __init__(self, workflow, registry, hook=None, build=True):
         self.workflow = workflow
@@ -33,9 +36,13 @@ class Execution:
         self.order = list(workflow.order)
         self.values = {}  # (节点 id, 端口) -> 真实对象，就是「程序的堆」
         self.results = {}  # 节点 id -> NodeResult（本轮输出 + 耗时）
-        self.status = {node_id: "unrun" for node_id in self.order}
-        self.warnings = []  # execute() 校验后填；CLI 打印 [警告] 用
+        self.status = {}
+        self.warnings = []  # prepare() 校验后填；CLI 打印 [警告] 用
         self.errors = {}  # 节点 id -> 失败原因（成功即清），全仓唯一一份
+        self.run_id = None  # 每轮 run_once 生成，serialize 用
+        self.started_at = None
+        self.finished_at = None
+        self.duration_ms = 0.0
         self._instances = {}
         self._configs = {
             node_id: workflow.nodes[node_id].config for node_id in self.order
@@ -44,8 +51,16 @@ class Execution:
         for node_id in self.order:
             for src_id, _ in workflow.nodes[node_id].inputs.values():
                 self._downstream[src_id].add(node_id)
+        self._reset_run_state()
         if build:
             self._build_instances()
+
+    def _reset_run_state(self):
+        """清掉上一轮的输出与状态；实例与 config 保留，run_once 反复跑靠它。"""
+        self.values.clear()
+        self.results.clear()
+        self.errors.clear()
+        self.status = {node_id: "unrun" for node_id in self.order}
 
     def _build_instances(self):
         """建全部实例；execute() 把 on_start 插在这之前，所以留了单独入口。"""
@@ -227,50 +242,92 @@ def run(workflow, registry, on_node_done=None):
         execution.close()
 
 
-def execute(registry, path, cli_env=None, hook=None, on_start=None, on_node_done=None):
-    """带钩子的完整驱动，返回跑完（或中止）的 Execution。"""
+def _load_context(cli_env, hook_path):
+    """先把 -e 写进环境（钩子 install 要读），再装钩子。"""
     cli_env = dict(cli_env or {})
-    os.environ.update(cli_env)  # 钩子的 install() 也要能读到 -e 传的参数
-    context = hooks_mod.load(hook) if hook is not None else None
-    started = time.perf_counter()
-    execution = None
-    try:
-        if context is not None:
-            context.emit(
-                "plugins_loaded",
-                {
-                    "plugins": sorted(registry.plugins),
-                    "components": len(registry.components),
-                    "types": len(registry.types),
-                },
-            )
-        raw = load_workflow(path)
+    os.environ.update(cli_env)
+    context = hooks_mod.load(hook_path) if hook_path is not None else None
+    return cli_env, context
+
+
+def _prepare(registry, source, *, cli_env, context, report=None, on_start=None):
+    """prepare 的共用实现；context 让 execute 在准备阶段失败时仍能发 run_end。"""
+    if context is not None:
+        context.emit(
+            "plugins_loaded",
+            {
+                "plugins": sorted(registry.plugins),
+                "components": len(registry.components),
+                "types": len(registry.types),
+            },
+        )
+    if report is None:
+        if isinstance(source, dict):
+            raw, path = source, ""
+        else:
+            raw, path = load_workflow(source), str(source)
         if context is not None:
             raw = context.emit(
-                "workflow_loaded", {"workflow": raw, "path": str(path)}
+                "workflow_loaded", {"workflow": raw, "path": path}
             )["workflow"]
         report = validate(registry, raw)
-        if not report.ok:
-            raise ValidationFailed(report)
+    if not report.ok:
+        raise ValidationFailed(report)
 
-        merged = dict(report.workflow.env)
-        merged.update(cli_env)
-        os.environ.update(merged)
-        if context is not None:
-            os.environ.update(context.emit("env_ready", {"env": merged})["env"])
+    merged = dict(report.workflow.env)
+    merged.update(cli_env)
+    os.environ.update(merged)
+    if context is not None:
+        os.environ.update(context.emit("env_ready", {"env": merged})["env"])
 
-        execution = Execution(report.workflow, registry, context, build=False)
-        execution.warnings = list(report.warnings)
-        if on_start is not None:
-            on_start(execution)
-        execution._build_instances()
-        if context is not None:
-            context.execution = execution
-        serve = context.serve if context is not None else None
+    execution = Execution(report.workflow, registry, context, build=False)
+    execution.warnings = list(report.warnings)
+    if on_start is not None:
+        on_start(execution)
+    execution._build_instances()
+    if context is not None:
+        context.execution = execution
+    return execution
+
+
+def prepare(registry, source, *, cli_env=None, hook_path=None, report=None):
+    """读/校验 source 并建好全部节点实例，不执行。
+
+    ``source`` 是工作流文件路径或已解析的 flow 对象；``report`` 传入校验过的
+    Report 时跳过读文件与校验。返回的 Execution 由调用方负责 close。
+    """
+    cli_env, context = _load_context(cli_env, hook_path)
+    return _prepare(registry, source, cli_env=cli_env, context=context, report=report)
+
+
+def run_once(execution, *, on_node_done=None):
+    """在已建好实例的 Execution 上跑一轮；可反复调用，实例不重建。"""
+    execution._reset_run_state()
+    execution.run_id = env_mod.new_run_id()
+    execution.started_at = datetime.now().astimezone()
+    started = time.perf_counter()
+    try:
+        serve = execution.hook.serve if execution.hook is not None else None
         if serve is None:
             execution.run_all(on_node_done)
         else:
             serve(execution)
+    finally:
+        execution.finished_at = datetime.now().astimezone()
+        execution.duration_ms = (time.perf_counter() - started) * 1000.0
+    return execution
+
+
+def execute(registry, path, cli_env=None, hook=None, on_start=None, on_node_done=None):
+    """带钩子的完整驱动，返回跑完（或中止）的 Execution。"""
+    cli_env, context = _load_context(cli_env, hook)
+    started = time.perf_counter()
+    execution = None
+    try:
+        execution = _prepare(
+            registry, path, cli_env=cli_env, context=context, on_start=on_start
+        )
+        run_once(execution, on_node_done=on_node_done)
     except Exception as exc:
         _emit_run_end(context, execution, started, exc)
         raise

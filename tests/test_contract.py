@@ -71,7 +71,7 @@ def plugins_payload():
     return {
         "plugins": [
             {
-                "name": "core",
+                "name": "dataio",
                 "version": "1.0",
                 "title": "基础",
                 "types": [{"id": "std_1.0@table", "desc": "表"}],
@@ -263,9 +263,10 @@ def case_real_service_payloads():
         check(check_run(executed) == executed, "run 成功响应未通过契约")
 
         broken = copy.deepcopy(workflow)
-        broken["nodes"][5]["config"]["target"] = "nope"
+        # n2 的特征列改成不存在的列 → 执行期报「列不存在」，已完成的 n1 仍在。
+        broken["nodes"][1]["config"]["feature"] = ["nope"]
         failed = service.run(broken)
-        check(failed["ok"] is False, "坏列名应在执行期失败")
+        check(failed["ok"] is False, "不存在的特征列应在执行期失败")
         check(check_run(failed) == failed, "run 失败响应未通过契约")
 
         stat = service.stat_file("data.csv")

@@ -3,7 +3,7 @@
   "nodes": [
     {
       "id": "load",
-      "plugin": "fileio",
+      "plugin": "dataio",
       "component": "LoadCSV",
       "config": {
         "path": "data.csv"

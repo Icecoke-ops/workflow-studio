@@ -18,11 +18,12 @@
 | 目录 | 内容 |
 |---|---|
 | `engine/` | 工作流引擎：加载、校验、排序、执行、CLI，零第三方依赖 |
-| `plugins/fileio/` | 数据读写：CSV / JSON / Excel 的加载与保存（5 个组件） |
+| `plugins/dataio/` | 数据源：CSV / JSON / Excel 读写，Oracle / MySQL / SQL Server 连接与查询（9 个组件） |
 | `plugins/table/` | 数据处理：选列改列、过滤排序、缺失值、值计数（11 个组件） |
-| `plugins/split/` | 数据划分：切训练/测试集、按列拆特征 X 与目标 Y（2 个组件） |
-| `plugins/ml/` | 机器学习：5 个回归模型、回归评估、模型保存与加载（依赖 scikit-learn、joblib） |
-| `plugins/core/` | 模型应用：`PredictModel`，接任何符合 `std_1.0@model` 的模型 |
+| `plugins/dataset/` | 数据集处理：拆分特征 / 目标、切训练/测试集、打乱行序（3 个组件） |
+| `plugins/feature/` | 特征处理：独热编码、标准化（2 个组件） |
+| `plugins/ml/` | 机器学习回归：5 个回归模型、通用预测、模型保存与加载（8 个组件；依赖 numpy、scikit-learn、joblib） |
+| `plugins/eval/` | 评估：回归指标（1 个组件；依赖 pandas、scikit-learn） |
 | `studio/` | 本地 Web 后端（标准库 `ThreadingHTTPServer`）：落地页、项目服务、前端构建产物 |
 | `hooks/` | 执行钩子：日志、调试服务。与 `plugins/` 同级，**不进引擎包**，可单独分发 |
 | `frontend/` | Vite + Vue 3 可视化编辑器源码 |
@@ -38,13 +39,17 @@
 
 | 插件 | 组件 |
 |---|---|
-| `fileio`（pandas、openpyxl） | `LoadCSV` `LoadJSON` `LoadExcel` `SaveCSV` `SaveExcel` |
+| `dataio`（pandas、openpyxl、oracledb、PyMySQL、pyodbc、cryptography） | `LoadCSV` `LoadJSON` `LoadExcel` `SaveCSV` `SaveExcel` `ConnectOracle` `ConnectMySQL` `ConnectSQLServer` `QueryTable` |
 | `table`（pandas） | `SelectColumns` `DropColumns` `RenameColumns` `CastColumn` `FilterRows` `SortRows` `HeadRows` `ConcatTables` `FillMissing` `DropMissing` `ValueCounts` |
-| `split`（pandas、numpy） | `SplitTable` `SplitXY` |
-| `ml`（scikit-learn、joblib） | `LinearRegression` `Ridge` `Lasso` `RandomForestRegressor` `GradientBoostingRegressor` `EvaluateRegression` `SaveModel` `LoadModel` |
-| `core`（无第三方依赖） | `PredictModel` |
+| `dataset`（pandas、numpy） | `SplitXY` `SplitTable` `ShuffleTable` |
+| `feature`（pandas、scikit-learn） | `OneHotEncode` `StandardScale` |
+| `ml`（numpy、scikit-learn、joblib） | `LinearRegression` `Ridge` `Lasso` `RandomForestRegressor` `GradientBoostingRegressor` `PredictModel` `SaveModel` `LoadModel` |
+| `eval`（pandas、scikit-learn） | `EvaluateRegression` |
+| `std`（无第三方依赖） | 内置标准类型 `table` / `array` / `number` / `string` / `boolean` / `model`，没有组件 |
 
-`SplitTable` 输出 `train` 和 `test` 两个端口；`SplitXY` 输出特征表 `x` 和目标表 `y`，分别接预测和评估。`PredictModel` 接任何 `std_1.0@model`，所以模型插件换了也不用改流程。
+6 个目录插件共 34 个组件，加上引擎内置的 `std` 共 7 个插件（`/api/health` 的 `plugins` 为 7、`components` 为 34）。
+
+`SplitXY` 把一张表拆成特征矩阵 `x` 和目标矩阵 `y`（都是 `std_1.0@array`），行序一一对应；`SplitTable` 再按同一组行切成 `x_train` / `x_test` / `y_train` / `y_test` 四份。`PredictModel` 接任何 `std_1.0@model`，所以模型插件换了也不用改流程。
 
 ## 快速开始
 
@@ -54,7 +59,9 @@
 pip install -r requirements.txt
 ```
 
-官方插件源码就是 `plugins/<插件名>/` 目录，无需打包。装第三方插件：把它的 zip 传输包解压成**同名目录**（目录名必须等于 `PLUGIN_NAME`）放进 `plugins/`；改目录里的代码后重启项目才生效，不能热加载。
+`pip install` 只装 Python 包：`pyodbc` 还需要系统里装有 ODBC 驱动（Windows 上装 “ODBC Driver 17 for SQL Server”，与 SQL Server 组件的默认驱动一致）；`oracledb` 默认走 thin 模式，不需要 Oracle 客户端。
+
+官方插件源码就是 `plugins/<插件名>/` 目录，无需打包。装第三方插件：把它的 zip 传输包解压成**同名目录**（目录名必须等于 `PLUGIN_NAME`）放进 `plugins/`；改目录里的代码、新增插件目录都不用重启，下一次校验 / 执行会起新进程重扫插件根。要看新的插件 schema、计数或 `skipped` 快照，才需要「重启项目」。
 
 **1. 准备数据**
 
@@ -120,7 +127,7 @@ python -m studio                   # 起落地页，默认 8765
 
 - 一个项目一个进程，可以同时开多个项目，各占一个浏览器标签页，互不干扰。
 - 项目目录下的 `plugins/` 是项目插件根，与引擎旁 `plugins/` 的全局插件一起加载；同名插件直接报错标出，没有 `components.py` 的子目录跳过并提示，根下的 zip 等文件直接忽略。
-- 换掉或新增插件后点「重启项目」让插件生效（进程内的 import 有缓存，只能重启进程）。「关闭项目」结束对应子进程，落地页不受影响。
+- 插件代码改动不用重启：下一次校验 / 执行会起新进程、从磁盘重扫插件根，新组件直接可用；「重启项目」用于刷新插件 schema、`skipped` 与计数快照。例外是项目服务启动时就加载失败（同名冲突、schema 不合法）：validate / run 会直接回加载错误，先修好文件再重启。调试会话是长生命周期子进程，插件集合在启动调试时定格——要在调试里用改动后的插件，先重启项目再重开调试。「关闭项目」结束对应子进程，落地页不受影响。
 - 落地页与项目服务都只绑 `127.0.0.1`，并拒绝非本机 `Host` 与跨源 POST：服务没有认证，能连上端口的人就能调 `/api/run`、读写项目文件，所以不提供局域网暴露。
 
 改完前端代码后重新执行 `python tools/build_web.py` 即可，刷新页面生效。
@@ -135,24 +142,26 @@ python -m studio                   # 起落地页，默认 8765
   "nodes": [
     {
       "id": "n1",
-      "plugin": "fileio",
+      "plugin": "dataio",
       "component": "LoadCSV",
       "config": { "path": "${workspace}/data.csv" },
       "inputs": {}
     },
     {
       "id": "n2",
-      "plugin": "split",
-      "component": "SplitTable",
-      "config": { "seed": 42 },
+      "plugin": "dataset",
+      "component": "SplitXY",
+      "config": { "feature": ["x"], "target": "y" },
       "inputs": { "data": { "from": "n1", "port": "table" } }
     },
     {
       "id": "n3",
       "plugin": "ml",
       "component": "LinearRegression",
-      "config": { "feature": ["x"], "target": "y" },
-      "inputs": { "data": { "from": "n2", "port": "train" } }
+      "inputs": {
+        "x": { "from": "n2", "port": "x" },
+        "y": { "from": "n2", "port": "y" }
+      }
     }
   ]
 }
@@ -196,7 +205,7 @@ class MyComponent(Component):
         return {"result": ...}   # 必须覆盖 output_schema 的全部端口
 ```
 
-类型标识是 `插件名_版本@类型名`，例如 `std_1.0@table`。插件内可以直接写短名（`table`）表示自己的类型，写全名表示引用别的插件的类型。引擎内置 `std` 命名空间提供 `table` / `number` / `string` / `boolean` / `model` 五个标准类型。
+类型标识是 `插件名_版本@类型名`，例如 `std_1.0@table`。插件内可以直接写短名（`table`）表示自己的类型，写全名表示引用别的插件的类型。引擎内置 `std` 命名空间提供 `table` / `array` / `number` / `string` / `boolean` / `model` 六个标准类型。
 
 写好即用：目录放进 `plugins/` 就会被加载，目录名必须与 `PLUGIN_NAME` 一致。要分发就打成 zip 传输，对方解压成同名目录放进自己的 `plugins/`。
 

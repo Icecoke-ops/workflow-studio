@@ -994,12 +994,13 @@ def case_missing_input_text():
     expected = (
         "节点 n3（hk1.TwoIn）缺少输入：\n"
         "  model  ← 来自 n5「回声」，该节点尚未执行\n"
-        "  data   ← 来自 n1「回声」，已执行 ✓\n"
+        "  data   ← 来自 n1「回声」，已执行 \u2713\n"
         "建议：先执行 n5"
     )
     check(
         actual == expected,
-        f"缺输入文案应与契约 9.4 逐字一致：\n期望 {expected!r}\n实际 {actual!r}",
+        "缺输入文案应与契约 9.4 逐字一致："
+        f"\n期望 {ascii(expected)}\n实际 {ascii(actual)}",
     )
 
 

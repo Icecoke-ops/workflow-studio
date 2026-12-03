@@ -110,7 +110,7 @@ def main():
             for plugin in catalog["plugins"]
             for component in plugin["components"]
         }
-        for wanted in (("fileio", "LoadCSV"), ("table", "SelectColumns"), ("fileio", "SaveCSV")):
+        for wanted in (("dataio", "LoadCSV"), ("table", "SelectColumns"), ("dataio", "SaveCSV")):
             assert wanted in names, wanted
         schema = cli_json(
             "plugin.py", "schema", "--project", project_id, "--launcher", launcher,

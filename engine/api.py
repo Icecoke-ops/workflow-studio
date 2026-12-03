@@ -31,7 +31,12 @@ def expand_env(text):
 
 
 class Component(ABC):
-    """所有插件组件必须实现的接口。"""
+    """所有插件组件必须实现的接口。
+
+    同一个实例可能被多次 ``invoke``（平台 prepare 一次、反复执行同一张图）：
+    ``__init__`` 只调用一次，``invoke`` 可能调用多次，实现必须自行保证可重入、
+    不在实例上留下跨次残留状态。
+    """
 
     name: str = ""
     title: str = ""
@@ -74,5 +79,5 @@ class PredictorModel(ABC):
     """
 
     @abstractmethod
-    def predict(self, frame):
-        """输入 pandas.DataFrame，返回与行数等长的预测值。"""
+    def predict(self, x):
+        """输入二维 numpy 数组（``std_1.0@array``），返回与行数等长的预测值。"""

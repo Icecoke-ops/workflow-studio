@@ -27,13 +27,13 @@ from _harness import (
 
 
 def source_node(node_id, extra_config=None):
-    """插件层不再有造数据组件，无输入的源节点统一是 fileio.LoadCSV。
+    """插件层不再有造数据组件，无输入的源节点统一是 dataio.LoadCSV。
 
     validate 只校验 path 是字符串、不读文件，所以这里用一个占位路径即可。
     """
     config = {"path": "data.csv"}
     config.update(extra_config or {})
-    return node(node_id, "fileio", "LoadCSV", config=config)
+    return node(node_id, "dataio", "LoadCSV", config=config)
 
 
 def expect_error(report, *fragments):
@@ -61,35 +61,45 @@ def case_demo_valid():
     check(report.workflow is not None, "校验通过时应生成 Workflow")
     n2 = report.workflow.nodes["n2"]
     check(
-        (n2.plugin, n2.component) == ("split", "SplitTable"),
-        f"n2 应为 split.SplitTable，实际 {n2.plugin}.{n2.component}",
+        (n2.plugin, n2.component) == ("dataset", "SplitXY"),
+        f"n2 应为 dataset.SplitXY，实际 {n2.plugin}.{n2.component}",
+    )
+    n3 = report.workflow.nodes["n3"]
+    check(
+        (n3.plugin, n3.component) == ("dataset", "SplitTable"),
+        f"n3 应为 dataset.SplitTable，实际 {n3.plugin}.{n3.component}",
     )
     n4 = report.workflow.nodes["n4"]
     check(
-        (n4.plugin, n4.component) == ("split", "SplitXY"),
-        f"n4 应为 split.SplitXY，实际 {n4.plugin}.{n4.component}",
+        (n4.plugin, n4.component) == ("ml", "LinearRegression"),
+        f"n4 应为 ml.LinearRegression，实际 {n4.plugin}.{n4.component}",
     )
     n5 = report.workflow.nodes["n5"]
     check(
-        (n5.plugin, n5.component) == ("core", "PredictModel"),
-        f"n5 应为 core.PredictModel，实际 {n5.plugin}.{n5.component}",
+        (n5.plugin, n5.component) == ("ml", "PredictModel"),
+        f"n5 应为 ml.PredictModel，实际 {n5.plugin}.{n5.component}",
+    )
+    n6 = report.workflow.nodes["n6"]
+    check(
+        (n6.plugin, n6.component) == ("eval", "EvaluateRegression"),
+        f"n6 应为 eval.EvaluateRegression，实际 {n6.plugin}.{n6.component}",
     )
 
 
 def case_predict_model_ports():
     registry = get_registry()
-    entry = registry.get_component("core", "PredictModel")
-    check(entry is not None, "core.PredictModel 应存在")
+    entry = registry.get_component("ml", "PredictModel")
+    check(entry is not None, "ml.PredictModel 应存在")
     check(
         entry.input_schema["model"]["types"] == ["std_1.0@model"],
         f"model 端口类型不对：{entry.input_schema['model']}",
     )
     check(
-        entry.input_schema["data"]["types"] == ["std_1.0@table"],
-        f"data 端口类型不对：{entry.input_schema['data']}",
+        entry.input_schema["x"]["types"] == ["std_1.0@array"],
+        f"x 端口类型不对：{entry.input_schema['x']}",
     )
     check(
-        entry.output_schema["predictions"]["type"] == "std_1.0@table",
+        entry.output_schema["predictions"]["type"] == "std_1.0@array",
         f"输出端口类型不对：{entry.output_schema}",
     )
 
@@ -146,11 +156,11 @@ def case_output_port_not_found():
         source_node("n1"),
         node(
             "n2",
-            "core",
+            "ml",
             "PredictModel",
             inputs={
                 "model": {"from": "n1", "port": "nope"},
-                "data": {"from": "n1", "port": "table"},
+                "x": {"from": "n1", "port": "table"},
             },
         ),
     ]
@@ -163,11 +173,11 @@ def case_type_mismatch():
         source_node("n1"),
         node(
             "n2",
-            "core",
+            "ml",
             "PredictModel",
             inputs={
                 "model": {"from": "n1", "port": "table"},
-                "data": {"from": "n1", "port": "table"},
+                "x": {"from": "n1", "port": "table"},
             },
         ),
     ]
@@ -181,11 +191,11 @@ def case_required_input_missing():
             "n1",
             "ml",
             "LinearRegression",
-            config={"feature": ["x"], "target": "y"},
+            config={},
         )
     ]
     report = validate(get_registry(), {"name": "t", "nodes": nodes})
-    expect_error(report, "缺少必填输入", "data")
+    expect_error(report, "缺少必填输入", "x")
 
 
 def case_source_node_missing():
@@ -194,8 +204,8 @@ def case_source_node_missing():
             "n1",
             "ml",
             "LinearRegression",
-            config={"feature": ["x"], "target": "y"},
-            inputs={"data": {"from": "ghost", "port": "data"}},
+            config={},
+            inputs={"x": {"from": "ghost", "port": "x"}},
         )
     ]
     report = validate(get_registry(), {"name": "t", "nodes": nodes})
@@ -262,7 +272,7 @@ def case_unknown_config_param():
 def case_config_not_dict():
     raw = {
         "name": "t",
-        "nodes": [node("n1", "fileio", "LoadCSV", config=[])],
+        "nodes": [node("n1", "dataio", "LoadCSV", config=[])],
     }
     report = validate(get_registry(), raw)
     expect_error(report, "config 必须是 JSON 对象")
@@ -275,8 +285,8 @@ def case_edge_unknown_field():
             "n2",
             "ml",
             "LinearRegression",
-            config={"feature": ["x"], "target": "y"},
-            inputs={"data": {"from": "n1", "port": "table", "extra": 1}},
+            config={},
+            inputs={"x": {"from": "n1", "port": "table", "extra": 1}},
         ),
     ]
     report = validate(get_registry(), {"name": "t", "nodes": nodes})
@@ -419,7 +429,7 @@ def case_node_level_addition_rejected():
 
 CASES = [
     ("regression_demo.flow 校验通过且顺序正确", case_demo_valid),
-    ("core.PredictModel 端口类型", case_predict_model_ports),
+    ("ml.PredictModel 端口类型", case_predict_model_ports),
     ("未知顶层字段", case_unknown_top_field),
     ("节点未知字段", case_node_unknown_field),
     ("节点 id 重复", case_duplicate_id),

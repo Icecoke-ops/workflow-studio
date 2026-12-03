@@ -325,7 +325,7 @@ def case_env_option_after_all_subcommands():
             code == 0,
             f"{name} 子命令后写 -e 应 exit 0，实际 {code}；stderr：{err!r}",
         )
-    check("core" in plugins[1], f"plugins 输出不对：{plugins[1]!r}")
+    check("dataio" in plugins[1], f"plugins 输出不对：{plugins[1]!r}")
     check("[校验通过]" in validated[1], f"validate 输出不对：{validated[1]!r}")
     check("[完成]" in executed[1], f"run 输出不对：{executed[1]!r}")
 
@@ -387,7 +387,18 @@ def case_env_priority():
 def case_plugins_command():
     code, out, err = call_cli(["-p", PLUGINS, "plugins"])
     check(code == 0, f"plugins 子命令应 exit 0，实际 {code}；stderr：{err!r}")
-    for token in ("core", "fileio", "table", "split", "ml", "LoadCSV", "PredictModel"):
+    for token in (
+        "dataio",
+        "dataset",
+        "eval",
+        "feature",
+        "ml",
+        "table",
+        "LoadCSV",
+        "PredictModel",
+        "SplitXY",
+        "EvaluateRegression",
+    ):
         check(token in out, f"输出里应包含 {token}：{out!r}")
     check("类型" in out, f"输出里应包含类型清单：{out!r}")
     check("组件" in out, f"输出里应包含组件清单：{out!r}")
@@ -419,7 +430,8 @@ def _run_with_json_out(tmp, flow, out_path):
 
 def _write_broken_demo(tmp):
     raw = json.loads(Path(DEMO).read_text(encoding="utf-8"))
-    raw["nodes"][5]["config"]["target"] = "nope"
+    # n2 的特征列改成不存在的列：能通过校验，执行期在 SplitXY 报「列不存在」。
+    raw["nodes"][1]["config"]["feature"] = ["nope"]
     path = Path(tmp) / "fail_run.flow"
     path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     return path
@@ -488,8 +500,8 @@ def case_json_out_execution_failure():
               f"结果文件应是 ok:false + errors：{payload}")
         check(payload["order"] == _demo_order(), f"失败时 order 保留拓扑序：{payload['order']}")
         check(
-            [node["id"] for node in payload["nodes"]] == _demo_order()[:6],
-            f"已执行节点 + 失败节点应到 n6，n7 不出现：{[node['id'] for node in payload['nodes']]}",
+            [node["id"] for node in payload["nodes"]] == _demo_order()[:2],
+            f"已执行节点 + 失败节点应到 n2，n3 之后不出现：{[node['id'] for node in payload['nodes']]}",
         )
         check(payload["nodes"][-1]["error"] is not None, "失败节点应带 error")
 

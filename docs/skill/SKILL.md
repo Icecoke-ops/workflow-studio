@@ -1,11 +1,11 @@
 ---
 name: workflow-studio
-description: 当用户要求创建、编辑、校验、执行 workflow-studio 的工作流（.flow 文件），或读写其项目文件、查看可用插件与组件时使用；也用于排查工作流校验/执行失败。
+description: 当用户要求创建、编辑、校验、执行 workflow-studio 的工作流（.flow 文件），读写其项目文件、查看可用插件与组件，或把图发布到运行平台（wfplatform）、按 UUID 执行/查看托管图时使用；也用于排查工作流校验/执行失败。
 ---
 
 # workflow-studio
 
-本地数据分析工作流平台：一个项目目录 + 若干 JSON `.flow` 文件，引擎按 DAG 顺序执行插件组件，`studio` 提供 launcher（项目管理）与项目服务（文件、校验、执行）。本 skill 用 `scripts/` 里的脚本操作它——**不需要自己写 HTTP 请求**。
+本地数据分析工作流的开发环境：一个项目目录 + 若干 JSON `.flow` 文件，引擎按 DAG 顺序执行插件组件，`studio` 提供 launcher（项目管理）与项目服务（文件、校验、执行）。开发与试跑用本包 `scripts/` 里的脚本，**不需要自己写 HTTP 请求**；要把图交给独立的**运行平台**长期托管，见下面的「运行平台」一节。
 
 ## 快速开始
 
@@ -78,14 +78,14 @@ python scripts/file.py read --project AbCdEf --path result.csv
 
 ## 多轮实验怎么组织（建议，不是规则）
 
-平台没有内置版本管理，flow 和结果就是普通文件，怎么放由你按任务判断：
+Studio 没有内置版本管理，flow 和结果就是普通文件，怎么放由你按任务判断：
 
 - **默认原地改**：小改动、跑完就能验证、不需要事后对比 → `get` 出来改完 `put` 回原路径，结果文件原地覆盖。
 - **要留对比就另起文件名**：比较几轮优化的结果、可能回退、或要让用户事后复看 → `get` 后 `put` 到新路径（如 `flows/demo.2.flow`），结果也另起名（如 `result.2.csv`），别覆盖上一轮。
 
 ## 组件不够用时（建议，不是规则）
 
-平台自带的组件（`std` / `fileio` / `table` / `core` 等）覆盖常用、标准的能力，不是全能。如果发现必须靠多个节点来回拼、给节点塞不合适的参数、或者跑完再补一步清洗，才勉强凑出想要的结果——那缺的通常是**组件**，不是流程；建议新写一个组件，而不是拿现有组件拼个「差不多」的。
+引擎自带的组件（`dataio` / `table` / `dataset` / `feature` / `ml` / `eval`，标准类型在 `std`）覆盖常用、标准的能力，不是全能。如果发现必须靠多个节点来回拼、给节点塞不合适的参数、或者跑完再补一步清洗，才勉强凑出想要的结果——那缺的通常是**组件**，不是流程；建议新写一个组件，而不是拿现有组件拼个「差不多」的。
 
 反过来也别为一次性需求造插件：简单的、一次性的目标，现有节点能干净组合出来就照旧组合。写新组件落在项目内相对路径 `plugins/<PLUGIN_NAME>/`，按铁律用 `file.py` 写，下一次 `flow.py validate` / `run` 就会加载（不用 restart）；目录契约、四常量、组件类契约和最小骨架都在 `references/plugins.md`。具体要不要造，由你按「这个能力会不会被重复用到」来判断。
 
@@ -98,16 +98,31 @@ python scripts/file.py read --project AbCdEf --path result.csv
 - 改完插件**不用** restart：每次 `flow.py validate` / `run` 都起新进程、从磁盘重扫插件根，下一次调用就用新代码（新建 `plugins/<PLUGIN_NAME>/` 也一样）。`plugin.py list`、`project.py info`、前端配置表单看的是项目服务启动时的快照，要更新才 restart。
 - 例外：项目服务**启动时**就加载失败（同名冲突、schema 不合法）时，`validate` / `run` 会直接回加载错误，必须先修好文件再 `project.py restart`。
 - 坏插件 / 缺 `components.py` 只进 `project.py info` 的 `skipped`（带原因），不报错；修好或删掉后，下一次校验/执行即重新加载，`info` 的 `skipped` 要 restart 才更新。
-- 目录契约、最小可跑骨架、安装路径见 `references/plugins.md`。
+- 目录契约、最小可跑骨架、安装路径见 `references/plugins.md`；自带插件与组件的名字、端口、关键参数速查见该文件第 6 节。
+
+## 运行平台（发布后的图跑在哪里）
+
+Studio 是开发期工具。需要长期托管、按 UUID 反复执行时，图交给独立的**运行平台**（`wfplatform`）：它和 Studio 零 import、零依赖，只通过 HTTP 对接。Studio 顶栏的「发布」把当前图与插件打成 zip 交给平台；平台给每张图一个 UUID 和独立工作区，图在自己的子进程里跑。
+
+```bash
+python -m wfplatform          # 启动平台，默认 http://127.0.0.1:8680
+python -m wfplatform list     # 运维子命令：list / submit / info / run / delete
+```
+
+- 发布成功只代表平台受理；图能不能跑，看 `GET /api/graphs/<uuid>` 的 `status` / `error`（`ready` 才是可用）。
+- 工作区 `<工作区根>/<uuid>/` 就是图里的 `${workspace}`；删图时数据一起删。
+- 平台只加载 zip 包内的 `plugins/`，不读 Studio 仓库的全局插件目录；插件必须自包含。
+- 接口逐条说明、zip 契约、工作区、结果截断与错误码见 `references/platform.md`。
 
 ## 什么时候读哪份
 
 | 需要什么 | 读 |
 |---|---|
-| 写插件、插件目录、安装路径、skipped 定位 | `references/plugins.md` |
+| 写插件、插件目录、安装路径、skipped 定位、自带组件速查 | `references/plugins.md` |
 | flow 字段、config/inputs、改节点、校验错误怎么改 | `references/flows.md` |
 | 错误文案对照与排查顺序 | `references/errors.md` |
 | 脚本没覆盖的路由、状态码、CLI、调试 WS 的底层协议 | `references/api.md` |
+| 发布到运行平台、平台的 HTTP / CLI、zip 契约、工作区与结果截断 | `references/platform.md` |
 | 可直接当模板的 flow | `flows/*.flow` |
 
 ## 铁律

@@ -1,27 +1,8 @@
 """5 个回归模型组件：一个模型一个组件，不做「下拉选模型」。"""
 
 from engine.api import Component
-from ml.impl.model import SklearnModel, to_matrix
-
-
-def model_schema(extra):
-    schema = {
-        "feature": {
-            "type": "array",
-            "title": "特征列",
-            "desc": "参与训练的数值列名数组，例如 [\"x1\", \"x2\"]",
-            "required": True,
-            "min": 1,
-        },
-        "target": {
-            "type": "string",
-            "title": "目标列",
-            "desc": "要预测的数值列名",
-            "required": True,
-        },
-    }
-    schema.update(extra)
-    return schema
+from engine.stdtypes import check_array
+from ml.impl.model import SklearnModel
 
 
 class _Regressor(Component):
@@ -32,7 +13,8 @@ class _Regressor(Component):
     @staticmethod
     def input_schema():
         return {
-            "data": {"types": ["std_1.0@table"], "required": True, "title": "训练数据"}
+            "x": {"types": ["std_1.0@array"], "required": True, "title": "特征矩阵"},
+            "y": {"types": ["std_1.0@array"], "required": True, "title": "目标向量"},
         }
 
     @staticmethod
@@ -40,8 +22,6 @@ class _Regressor(Component):
         return {"model": {"type": "std_1.0@model", "title": "模型"}}
 
     def __init__(self, config):
-        self.feature = list(config["feature"])
-        self.target = config["target"]
         self.estimator = _make_estimator(
             self.sklearn_module,
             self.sklearn_name,
@@ -52,16 +32,18 @@ class _Regressor(Component):
             },
         )
 
-    def invoke(self, data):
-        matrix = to_matrix(data, self.feature, "特征")
-        target = to_matrix(data, [self.target], "目标")[:, 0]
+    def invoke(self, x, y):
+        check_array(x)
+        check_array(y)
+        if y.shape[1] != 1:
+            raise ValueError(f"y 需要 1 列（当前 {y.shape[1]} 列）；请接目标矩阵")
+        if x.shape[0] != y.shape[0]:
+            raise ValueError(f"行数不一致：x {x.shape[0]} 行，y {y.shape[0]} 行")
         try:
-            self.estimator.fit(matrix, target)
+            self.estimator.fit(x, y[:, 0])
         except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"{self.sklearn_name} 训练失败（特征 {self.feature}，目标 {self.target}）：{exc}"
-            ) from exc
-        return {"model": SklearnModel(self.estimator, self.feature, self.target)}
+            raise ValueError(f"{self.sklearn_name} 训练失败：{exc}") from exc
+        return {"model": SklearnModel(self.estimator)}
 
 
 def _make_estimator(module, name, kwargs):
@@ -81,16 +63,14 @@ class LinearRegression(_Regressor):
 
     @staticmethod
     def config_schema():
-        return model_schema(
-            {
-                "fit_intercept": {
-                    "type": "boolean",
-                    "title": "拟合截距",
-                    "desc": "取消则强制直线过原点",
-                    "default": True,
-                }
+        return {
+            "fit_intercept": {
+                "type": "boolean",
+                "title": "拟合截距",
+                "desc": "取消则强制直线过原点",
+                "default": True,
             }
-        )
+        }
 
 
 class Ridge(_Regressor):
@@ -103,24 +83,22 @@ class Ridge(_Regressor):
 
     @staticmethod
     def config_schema():
-        return model_schema(
-            {
-                "alpha": {
-                    "type": "number",
-                    "title": "正则强度",
-                    "desc": "越大正则越强；0 等价于普通最小二乘",
-                    "default": 1.0,
-                    "min": 0,
-                    "step": 0.1,
-                },
-                "fit_intercept": {
-                    "type": "boolean",
-                    "title": "拟合截距",
-                    "desc": "取消则不拟合截距",
-                    "default": True,
-                },
-            }
-        )
+        return {
+            "alpha": {
+                "type": "number",
+                "title": "正则强度",
+                "desc": "越大正则越强；0 等价于普通最小二乘",
+                "default": 1.0,
+                "min": 0,
+                "step": 0.1,
+            },
+            "fit_intercept": {
+                "type": "boolean",
+                "title": "拟合截距",
+                "desc": "取消则不拟合截距",
+                "default": True,
+            },
+        }
 
 
 class Lasso(_Regressor):
@@ -133,25 +111,23 @@ class Lasso(_Regressor):
 
     @staticmethod
     def config_schema():
-        return model_schema(
-            {
-                "alpha": {
-                    "type": "number",
-                    "title": "正则强度",
-                    "desc": "越大被压成 0 的系数越多",
-                    "default": 1.0,
-                    "min": 0,
-                    "step": 0.1,
-                },
-                "max_iter": {
-                    "type": "integer",
-                    "title": "最大迭代次数",
-                    "desc": "坐标下降的迭代上限",
-                    "default": 1000,
-                    "min": 1,
-                },
-            }
-        )
+        return {
+            "alpha": {
+                "type": "number",
+                "title": "正则强度",
+                "desc": "越大被压成 0 的系数越多",
+                "default": 1.0,
+                "min": 0,
+                "step": 0.1,
+            },
+            "max_iter": {
+                "type": "integer",
+                "title": "最大迭代次数",
+                "desc": "坐标下降的迭代上限",
+                "default": 1000,
+                "min": 1,
+            },
+        }
 
 
 class RandomForestRegressor(_Regressor):
@@ -164,28 +140,26 @@ class RandomForestRegressor(_Regressor):
 
     @staticmethod
     def config_schema():
-        return model_schema(
-            {
-                "n_estimators": {
-                    "type": "integer",
-                    "title": "树的数量",
-                    "desc": "越多越稳、也越慢",
-                    "default": 100,
-                    "min": 1,
-                },
-                "max_depth": {
-                    "type": "integer",
-                    "title": "最大深度",
-                    "desc": "留空表示不限制",
-                    "min": 1,
-                },
-                "random_state": {
-                    "type": "integer",
-                    "title": "随机种子",
-                    "desc": "固定后每次训练结果一致",
-                },
-            }
-        )
+        return {
+            "n_estimators": {
+                "type": "integer",
+                "title": "树的数量",
+                "desc": "越多越稳、也越慢",
+                "default": 100,
+                "min": 1,
+            },
+            "max_depth": {
+                "type": "integer",
+                "title": "最大深度",
+                "desc": "留空表示不限制",
+                "min": 1,
+            },
+            "random_state": {
+                "type": "integer",
+                "title": "随机种子",
+                "desc": "固定后每次训练结果一致",
+            },
+        }
 
 
 class GradientBoostingRegressor(_Regressor):
@@ -198,29 +172,27 @@ class GradientBoostingRegressor(_Regressor):
 
     @staticmethod
     def config_schema():
-        return model_schema(
-            {
-                "n_estimators": {
-                    "type": "integer",
-                    "title": "树的数量",
-                    "desc": "提升轮数，越多越慢",
-                    "default": 100,
-                    "min": 1,
-                },
-                "learning_rate": {
-                    "type": "number",
-                    "title": "学习率",
-                    "desc": "每棵树贡献的缩放，越小需要越多轮",
-                    "default": 0.1,
-                    "min": 0,
-                    "step": 0.01,
-                },
-                "max_depth": {
-                    "type": "integer",
-                    "title": "最大深度",
-                    "desc": "单棵树深度上限",
-                    "default": 3,
-                    "min": 1,
-                },
-            }
-        )
+        return {
+            "n_estimators": {
+                "type": "integer",
+                "title": "树的数量",
+                "desc": "提升轮数，越多越慢",
+                "default": 100,
+                "min": 1,
+            },
+            "learning_rate": {
+                "type": "number",
+                "title": "学习率",
+                "desc": "每棵树贡献的缩放，越小需要越多轮",
+                "default": 0.1,
+                "min": 0.01,
+                "step": 0.01,
+            },
+            "max_depth": {
+                "type": "integer",
+                "title": "最大深度",
+                "desc": "单棵树深度上限",
+                "default": 3,
+                "min": 1,
+            },
+        }

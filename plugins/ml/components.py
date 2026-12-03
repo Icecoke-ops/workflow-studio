@@ -1,7 +1,7 @@
-"""ml 插件声明：sklearn 回归模型与评估。"""
+"""ml 插件声明：回归模型、通用预测与模型持久化。"""
 
-from ml.impl.evaluate import EvaluateRegression
 from ml.impl.persist import LoadModel, SaveModel
+from ml.impl.predict_model import PredictModel
 from ml.impl.regressors import (
     GradientBoostingRegressor,
     Lasso,
@@ -19,7 +19,7 @@ COMPONENTS = [
     Lasso,
     RandomForestRegressor,
     GradientBoostingRegressor,
-    EvaluateRegression,
+    PredictModel,
     SaveModel,
     LoadModel,
 ]

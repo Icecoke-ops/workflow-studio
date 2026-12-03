@@ -49,11 +49,14 @@ import {
   versionFromSave,
 } from '../frontend/src/fileWatch.js'
 import { sameTreeChildren } from '../frontend/src/treeDiff.js'
+import { canPublishFlow, publishOutcome } from '../frontend/src/publish.js'
+import { outputPreview, typeColorMap, typeLabel } from '../frontend/src/types.js'
 import {
   fetchHealth,
   fetchPlugins,
   runWorkflow,
   runResourcesText,
+  publishFlow,
   fetchProject,
   fetchTree,
   fetchFile,
@@ -87,7 +90,7 @@ function makeNode(id, plugin, component, config = {}) {
 function makeArgs(overrides = {}) {
   return {
     name: 'demo',
-    nodes: [makeNode('n1', 'fileio', 'LoadCSV')],
+    nodes: [makeNode('n1', 'dataio', 'LoadCSV')],
     edges: [],
     envRows: [],
     ...overrides,
@@ -219,7 +222,7 @@ addCase('buildWorkflow inputs 按 target/targetHandle 归并', () => {
   const result = buildWorkflow(
     makeArgs({
       nodes: [
-        makeNode('n1', 'fileio', 'LoadCSV'),
+        makeNode('n1', 'dataio', 'LoadCSV'),
         makeNode('n2', 'ml', 'LinearRegression', { target: 'y' }),
         makeNode('n3', 'table', 'SplitTable'),
       ],
@@ -243,7 +246,7 @@ addCase('buildWorkflow inputs 按 target/targetHandle 归并', () => {
 addCase('buildWorkflow 缺 handle 的边被跳过', () => {
   const result = buildWorkflow(
     makeArgs({
-      nodes: [makeNode('n1', 'fileio', 'LoadCSV'), makeNode('n2', 'ml', 'LinearRegression')],
+      nodes: [makeNode('n1', 'dataio', 'LoadCSV'), makeNode('n2', 'ml', 'LinearRegression')],
       edges: [
         { source: 'n1', target: 'n2', targetHandle: 'data' },
         { source: 'n1', target: 'n2', sourceHandle: 'data' },
@@ -255,7 +258,7 @@ addCase('buildWorkflow 缺 handle 的边被跳过', () => {
 })
 
 addCase('buildWorkflow 节点只输出五个字段', () => {
-  const node = makeNode('n1', 'fileio', 'LoadCSV', { path: 'data.csv' })
+  const node = makeNode('n1', 'dataio', 'LoadCSV', { path: 'data.csv' })
   node.data.descOpen = true
   node.data.title = '不该输出'
   const result = buildWorkflow(makeArgs({ nodes: [node] }))
@@ -267,7 +270,7 @@ addCase('buildWorkflow 节点只输出五个字段', () => {
 })
 
 addCase('buildWorkflow config 是浅拷贝', () => {
-  const node = makeNode('n1', 'fileio', 'LoadCSV', { path: 'data.csv' })
+  const node = makeNode('n1', 'dataio', 'LoadCSV', { path: 'data.csv' })
   const result = buildWorkflow(makeArgs({ nodes: [node] }))
   check(result.nodes[0].config !== node.data.config, 'config 不应是同一个对象')
   result.nodes[0].config.path = 'changed.csv'
@@ -315,11 +318,11 @@ function componentEntry(plugin, component, { inputs = {}, outputs = {} } = {}) {
 }
 
 function loadCsvEntry() {
-  return componentEntry('fileio', 'LoadCSV', { outputs: { table: TABLE } })
+  return componentEntry('dataio', 'LoadCSV', { outputs: { table: TABLE } })
 }
 
 function predictEntry() {
-  return componentEntry('core', 'PredictModel', {
+  return componentEntry('ml', 'PredictModel', {
     inputs: {
       model: { types: [MODEL.type], type_labels: [MODEL.type_label] },
       data: { types: [TABLE.type], type_labels: [TABLE.type_label] },
@@ -350,14 +353,14 @@ function sourceNodes() {
   return [
     {
       id: 'n1',
-      plugin: 'fileio',
+      plugin: 'dataio',
       component: 'LoadCSV',
       config: { path: 'data.csv' },
       inputs: {},
     },
     {
       id: 'n2',
-      plugin: 'core',
+      plugin: 'ml',
       component: 'PredictModel',
       config: {},
       inputs: { model: { from: 'n1', port: 'table' } },
@@ -397,10 +400,10 @@ addCase('normalizeWorkflow 过滤坏节点并记录原因', async () => {
   const { items, skipped } = normalizeWorkflow({
     nodes: [
       null,
-      { plugin: 'fileio', component: 'LoadCSV' },
+      { plugin: 'dataio', component: 'LoadCSV' },
       { id: 'n1' },
-      { id: 'n2', plugin: 'fileio', component: 'LoadCSV' },
-      { id: 'n2', plugin: 'fileio', component: 'LoadCSV' },
+      { id: 'n2', plugin: 'dataio', component: 'LoadCSV' },
+      { id: 'n2', plugin: 'dataio', component: 'LoadCSV' },
     ],
   })
   check(
@@ -477,7 +480,7 @@ addCase('planImport 正常 JSON', async () => {
   const [first, second] = plan.nodes
   check(first.type === 'comp', `节点 type 不对：${first.type}`)
   check(
-    first.data.plugin === 'fileio' &&
+    first.data.plugin === 'dataio' &&
       first.data.component === 'LoadCSV' &&
       first.data.missing === false,
     `节点 data 不对：${JSON.stringify(first.data)}`,
@@ -507,7 +510,7 @@ addCase('planImport 分组：部分成员失效只裁成员', async () => {
     {
       name: 'trim',
       nodes: [
-        { id: 'n1', plugin: 'fileio', component: 'LoadCSV', config: {}, inputs: {} },
+        { id: 'n1', plugin: 'dataio', component: 'LoadCSV', config: {}, inputs: {} },
       ],
       addition: {
         client: 'workflow-studio',
@@ -530,7 +533,7 @@ addCase('planImport 分组：整组失效被丢弃且不计入 trimmedMembers', 
     {
       name: 'prune',
       nodes: [
-        { id: 'n1', plugin: 'fileio', component: 'LoadCSV', config: {}, inputs: {} },
+        { id: 'n1', plugin: 'dataio', component: 'LoadCSV', config: {}, inputs: {} },
       ],
       addition: {
         client: 'workflow-studio',
@@ -557,7 +560,7 @@ addCase('planImport droppedGroups 与 prunedGroups 互不吞并', async () => {
     {
       name: 'both',
       nodes: [
-        { id: 'n1', plugin: 'fileio', component: 'LoadCSV', config: {}, inputs: {} },
+        { id: 'n1', plugin: 'dataio', component: 'LoadCSV', config: {}, inputs: {} },
       ],
       addition: {
         client: 'workflow-studio',
@@ -610,10 +613,10 @@ addCase('planImport 坏边不生成连线', async () => {
     {
       name: 'badedges',
       nodes: [
-        { id: 'n1', plugin: 'fileio', component: 'LoadCSV', config: {}, inputs: {} },
+        { id: 'n1', plugin: 'dataio', component: 'LoadCSV', config: {}, inputs: {} },
         {
           id: 'n2',
-          plugin: 'core',
+          plugin: 'ml',
           component: 'PredictModel',
           config: {},
           inputs: {
@@ -872,7 +875,7 @@ function compNode(id, position = { x: 0, y: 0 }, config = {}) {
     type: 'comp',
     position,
     data: {
-      plugin: 'fileio',
+      plugin: 'dataio',
       component: 'LoadCSV',
       config,
       inPorts: [],
@@ -1453,23 +1456,23 @@ addCase('renameGroup 按码点截断，不劈开代理对', () => {
   const roundtrip = (value) => JSON.parse(JSON.stringify({ value })).value
 
   // 自检判据本身：被劈开的 emoji 必须能检出孤立高代理项。
-  check(loneSurrogate.test('x' + '😀'.slice(0, 1)), '自检：孤立高代理项应被检出')
+  check(loneSurrogate.test('x' + '\u{1F600}'.slice(0, 1)), '自检：孤立高代理项应被检出')
 
-  const fits = rename('a'.repeat(39) + '😀')
+  const fits = rename('a'.repeat(39) + '\u{1F600}')
   check(Array.from(fits).length === 40, `应是 40 个码点，实际 ${Array.from(fits).length}`)
   check(fits.length === 41, `UTF-16 长度应为 41，实际 ${fits.length}`)
-  check(fits.endsWith('😀'), '第 40 个码点的 emoji 应完整保留')
+  check(fits.endsWith('\u{1F600}'), '第 40 个码点的 emoji 应完整保留')
   check(!loneSurrogate.test(fits), '不应出现孤立代理项')
   check(roundtrip(fits) === fits, 'JSON 往返后仍是同一个字符')
 
-  const cut = rename('a'.repeat(40) + '😀')
+  const cut = rename('a'.repeat(40) + '\u{1F600}')
   check(Array.from(cut).length === 40, `应是 40 个码点，实际 ${Array.from(cut).length}`)
   check(cut === 'a'.repeat(40), `第 41 个码点（emoji）应整个被砍掉，实际 ${JSON.stringify(cut)}`)
   check(!loneSurrogate.test(cut), '不应出现孤立代理项')
 
-  const emojis = rename('😀'.repeat(45))
+  const emojis = rename('\u{1F600}'.repeat(45))
   check(Array.from(emojis).length === 40, `应截成 40 个码点，实际 ${Array.from(emojis).length}`)
-  check(emojis === '😀'.repeat(40), '应是 40 个完整 emoji，不是 20 个')
+  check(emojis === '\u{1F600}'.repeat(40), '应是 40 个完整 emoji，不是 20 个')
   check(emojis.length === 80, `UTF-16 长度应为 80，实际 ${emojis.length}`)
   check(!loneSurrogate.test(emojis), '不应出现孤立代理项')
   check(roundtrip(emojis) === emojis, 'JSON 往返后仍是同一串')
@@ -1914,8 +1917,8 @@ addCase('planImport 丢边写入 skipped 并定位到节点端口', async () => 
   const base = {
     name: 'skip',
     nodes: [
-      { id: 'n1', plugin: 'fileio', component: 'LoadCSV', config: { path: 'd.csv' }, inputs: {} },
-      { id: 'n2', plugin: 'core', component: 'PredictModel', config: {}, inputs: {} },
+      { id: 'n1', plugin: 'dataio', component: 'LoadCSV', config: { path: 'd.csv' }, inputs: {} },
+      { id: 'n2', plugin: 'ml', component: 'PredictModel', config: {}, inputs: {} },
     ],
   }
   const scenarios = [
@@ -2329,7 +2332,7 @@ addCase('api.js 200 合法响应正常 resolve', async () => {
         errors: [],
         warnings: [],
         order: ['n1'],
-        nodes: [{ id: 'n1', component: 'fileio.LoadCSV', ms: 1, outputs: { table: 't' }, error: null }],
+        nodes: [{ id: 'n1', component: 'dataio.LoadCSV', ms: 1, outputs: { table: 't' }, error: null }],
       }),
     () => runWorkflow({ nodes: [] }),
   )
@@ -2347,7 +2350,7 @@ addCase('api.js run 的 resources 原样透传，null 保持 null', async () => 
     errors: [],
     warnings: [],
     order: ['n1'],
-    nodes: [{ id: 'n1', component: 'fileio.LoadCSV', ms: 1, outputs: {}, error: null }],
+    nodes: [{ id: 'n1', component: 'dataio.LoadCSV', ms: 1, outputs: {}, error: null }],
   }
   const runOf = (payload) =>
     withFetchStub(async () => jsonResponse(200, payload), () => runWorkflow({ nodes: [] }))
@@ -2483,6 +2486,205 @@ addCase('api.js 200 的 ok:false 原样 resolve 给调用方', async () => {
   const payload = { ok: false, errors: ['目录不存在或不是目录：docs'] }
   const data = await withFetchStub(async () => jsonResponse(200, payload), () => fetchTree('docs'))
   assertDeepEqual(data, payload, 'ok:false 的 200 响应应原样 resolve')
+})
+
+// ---- types.js（标准类型：显示名 / 配色 / 结果预览） -----------------------
+
+addCase('types.js typeLabel：标准类型用中文名，其它类型回退后端标签', () => {
+  check(typeLabel('std_1.0@array') === '数组', `array 应显示「数组」：${typeLabel('std_1.0@array')}`)
+  check(typeLabel('std_1.0@table') === '表格', 'table 应显示「表格」')
+  check(typeLabel('std_1.0@model') === '模型', 'model 应显示「模型」')
+  check(
+    typeLabel('dataio_1.0@custom', 'fileio@custom') === 'fileio@custom',
+    '非标准类型沿用后端短标签',
+  )
+  check(typeLabel('no_type') === 'no_type', '既不是标准类型又没有标签时用 ID 本身')
+})
+
+addCase('types.js typeColorMap：标准类型配色固定，数组不与其它类型撞色', () => {
+  const ids = ['std_1.0@table', 'std_1.0@array', 'std_1.0@model', 'dataio_1.0@custom']
+  const colors = typeColorMap(ids)
+  check(Object.keys(colors).length === ids.length, `每个类型都要有颜色：${JSON.stringify(colors)}`)
+  check(
+    new Set(Object.values(colors)).size === ids.length,
+    `颜色应互不相同：${JSON.stringify(colors)}`,
+  )
+  check(
+    colors['std_1.0@array'] !== colors['std_1.0@table'] &&
+      colors['std_1.0@array'] !== colors['std_1.0@model'],
+    '数组配色必须与表格/模型区分开',
+  )
+  assertDeepEqual(typeColorMap([...ids].reverse()), colors, '配色与传入顺序无关')
+  check(typeColorMap(['std_1.0@array'])['std_1.0@array'] === colors['std_1.0@array'], '单独出现时配色不变')
+})
+
+addCase('types.js outputPreview：数组/表格只报形状，标量与列表保持原样', () => {
+  check(
+    outputPreview({ type: 'ndarray', shape: [100, 3], dtype: 'float64', data: [] }) ===
+      'ndarray 100 × 3 · float64',
+    '数组要显示 rows × cols',
+  )
+  check(
+    outputPreview({ type: 'ndarray', shape: [4, 3], dtype: 'int64', data: [], truncated: true }) ===
+      'ndarray 4 × 3 · int64（已截断）',
+    '截断标记要带上',
+  )
+  check(
+    outputPreview({ type: 'DataFrame', rows: 12, columns: ['a', 'b'], data: [], truncated: false }) ===
+      'DataFrame 12 行 × 2 列',
+    '表格显示行列数',
+  )
+  check(outputPreview({ type: 'Series', length: 5, data: [] }) === 'Series 5 项', 'Series 显示条数')
+  check(outputPreview({ type: 'repr', value: '<obj 0x1>' }) === '<obj 0x1>', 'repr 原样显示')
+  check(outputPreview(42) === '42' && outputPreview(true) === 'true', '标量转字符串')
+  check(outputPreview(null) === 'null', 'null 显示 null')
+  check(outputPreview([1, 2]) === '[1,2]', '普通数组保持 JSON')
+})
+
+addCase('api.js fetchPlugins 把端口类型标签换成中文，types 仍保留完整 ID', async () => {
+  const payload = {
+    plugins: [
+      {
+        name: 'std',
+        version: '1.0',
+        title: '标准类型',
+        types: [
+          { id: 'std_1.0@table', desc: '表格数据' },
+          { id: 'std_1.0@array', desc: '数组' },
+        ],
+        components: [],
+      },
+      {
+        name: 'dataset',
+        version: '1.0',
+        title: '数据集',
+        types: [],
+        components: [
+          componentEntry('dataset', 'SplitXY', {
+            inputs: { table: { types: ['std_1.0@table'], type_labels: ['std@table'] } },
+            outputs: { x: { type: 'std_1.0@array', type_label: 'std@array' } },
+          }),
+        ],
+      },
+    ],
+  }
+  const data = await withFetchStub(
+    async () => jsonResponse(200, payload),
+    () => fetchPlugins(),
+  )
+  const component = data.plugins[1].components[0]
+  assertDeepEqual(
+    component.input_schema.table.types,
+    ['std_1.0@table'],
+    'types 必须保留完整类型 ID（连线按它判断兼容）',
+  )
+  assertDeepEqual(component.input_schema.table.type_labels, ['表格'], '输入端口标签换成中文')
+  check(component.output_schema.x.type_label === '数组', '输出端口标签换成中文')
+  check(data.typeLabels['std_1.0@array'] === '数组', 'typeLabels 也是中文名')
+})
+
+addCase('std_1.0@array 端口：显示「数组」、有独立配色、只接 array 输入', async () => {
+  const { buildNodeData } = await loadImport()
+  const ARRAY = 'std_1.0@array'
+  const TABLE = 'std_1.0@table'
+  const source = buildNodeData(
+    componentEntry('dataset', 'SplitXY', {
+      inputs: { table: { types: [TABLE], type_labels: ['表格'] } },
+      outputs: { x: { type: ARRAY, type_label: '数组' } },
+    }),
+    {},
+    { typeColors: typeColorMap([TABLE, ARRAY]) },
+  )
+  const sink = buildNodeData(
+    componentEntry('ml', 'Fit', {
+      inputs: {
+        x: { types: [ARRAY], type_labels: ['数组'] },
+        data: { types: [TABLE], type_labels: ['表格'] },
+      },
+    }),
+    {},
+  )
+  const outPort = source.outPorts[0]
+  check(outPort.short === '数组', `端口短名应是「数组」：${outPort.short}`)
+  check(outPort.full === '数组', `描述与类型同名时不要拼成重复文案：${outPort.full}`)
+  check(
+    outPort.color === typeColorMap([ARRAY])[ARRAY],
+    `端口应带数组配色：${outPort.color}`,
+  )
+  const nodes = [
+    { id: 'n1', data: source },
+    { id: 'n2', data: sink },
+  ]
+  check(
+    connectionAllowed(nodes, [], { source: 'n1', sourceHandle: 'x', target: 'n2', targetHandle: 'x' }) !==
+      null,
+    'array 输出应能接 array 输入',
+  )
+  check(
+    connectionAllowed(nodes, [], {
+      source: 'n1',
+      sourceHandle: 'x',
+      target: 'n2',
+      targetHandle: 'data',
+    }) === null,
+    'array 输出不能接 table 输入',
+  )
+})
+
+// ---- publish.js（发布到运行平台：按钮条件 + 响应文案） -------------------
+
+addCase('api.js publishFlow POST /api/publish 且只带 flow 相对路径', async () => {
+  const calls = []
+  const stub = async (url, options = {}) => {
+    calls.push({ url, options })
+    return jsonResponse(200, { ok: true, errors: [], uuid: 'AbCdEf', status: 'initializing' })
+  }
+  const data = await withFetchStub(stub, () => publishFlow('flows/demo.flow'))
+  check(calls.length === 1, `应只发一次请求：${calls.length}`)
+  check(calls[0].url === '/api/publish', `请求路径不对：${calls[0].url}`)
+  check(calls[0].options.method === 'POST', `请求方法不对：${calls[0].options.method}`)
+  assertDeepEqual(JSON.parse(calls[0].options.body), { flow: 'flows/demo.flow' }, '请求体')
+  check(data.uuid === 'AbCdEf', '平台响应应原样返回')
+})
+
+addCase('publishOutcome 成功：文案带 uuid 与平台状态', () => {
+  const ok = publishOutcome({ ok: true, errors: [], uuid: 'AbCdEf', status: 'initializing' })
+  check(ok.ok === true && ok.uuid === 'AbCdEf', `成功结果不对：${JSON.stringify(ok)}`)
+  check(
+    ok.text.includes('AbCdEf') && ok.text.includes('initializing'),
+    `文案应带 uuid 与状态：${ok.text}`,
+  )
+})
+
+addCase('publishOutcome 失败：errors 拼成一条，缺 errors 用兜底', () => {
+  const bad = publishOutcome({ ok: false, errors: ['平台不可达', '图文件不存在：a.flow'] })
+  check(bad.ok === false && bad.uuid === '', `失败结果不对：${JSON.stringify(bad)}`)
+  check(bad.text === '平台不可达；图文件不存在：a.flow', `errors 应拼成一条：${bad.text}`)
+  check(publishOutcome({ ok: false, errors: [] }).text === '发布失败', '没有 errors 时用兜底文案')
+  check(publishOutcome(undefined).text === '发布失败', '缺载荷时用兜底文案')
+})
+
+addCase('canPublishFlow：没有图 / 非流程图 / 有未保存改动都不能发', () => {
+  check(canPublishFlow({ kind: 'flow' }), '已保存的流程图应可发布')
+  check(!canPublishFlow(null), '没有当前文档不能发布')
+  check(!canPublishFlow({ kind: 'text' }), '非流程图不能发布')
+  check(!canPublishFlow({ kind: 'flow' }, { dirty: true }), '有未保存改动不能发布')
+  check(!canPublishFlow({ kind: 'flow' }, { saving: true }), '保存中不能发布')
+  check(!canPublishFlow({ kind: 'flow' }, { publishing: true }), '发布中不能重复发')
+})
+
+addCase('App.vue 接入发布：按钮、加载态、禁用条件与提示条', () => {
+  const source = readFileSync(new URL('../frontend/src/App.vue', import.meta.url), 'utf8')
+  const at = source.indexOf('@click="doPublish"')
+  check(at > 0, '工具栏里没有绑定 doPublish 的按钮')
+  const button = source.slice(source.lastIndexOf('<el-button', at), source.indexOf('</el-button>', at))
+  check(button.includes('发布'), `按钮文案不是「发布」：${button}`)
+  check(button.includes(':loading="publishing"'), '请求中应显示加载态')
+  check(button.includes(':disabled="!canPublish"'), '不满足条件时应禁用')
+  check(source.includes('const canPublish = computed(() =>'), 'canPublish 应走 publish.js 的纯函数')
+  check(source.includes('publishFlow(doc.path)'), '应把当前图的相对路径发给 /api/publish')
+  check(source.includes('{{ publishInfo.text }}'), '发布结果应渲染到提示条')
+  check(source.includes('@click="publishInfo = null"'), '提示条应能关掉')
 })
 
 // ---------------------------------------------------------------------------

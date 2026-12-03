@@ -1,6 +1,6 @@
 # 插件：目录结构、最小可跑骨架、安装路径
 
-> **读这份文件的时机**：要写/改插件、要装第三方插件、或 `/api/project` 的 `skipped` 里有条目不知道为什么时。只用现成插件组工作流的话，读 `flows.md` 就够，不用看这份。
+> **读这份文件的时机**：要写/改插件、要装第三方插件、要查引擎自带插件与组件（第 6 节速查）、或 `/api/project` 的 `skipped` 里有条目不知道为什么时。只用现成插件组工作流的话，读 `flows.md` 就够，插件细节看第 6 节。
 
 ---
 
@@ -116,3 +116,109 @@ COMPONENTS = [Echo]
 `path` 是服务端解析出的**宿主机绝对路径**，只给宿主/前端排障用；`scripts/project.py info` 的输出**不含** `path`，只留 `file` / `reason` / `source`——用目录名 + `source`（项目还是全局）定位就够了。
 
 修好或删掉项目插件目录（经 `scripts/file.py`）后，下一次 `validate` / `run` 即重新加载；`project.py info` 的 `skipped` 要 restart 才更新。全局侧的坏目录由用户/宿主处理。CLI（`python -m engine plugins`）是严格模式，坏插件会直接报错退出，适合离线排查。
+
+---
+
+## 6. 引擎自带插件与组件速查（1.0）
+
+6 个目录插件 + 内置 `std`，共 34 个组件。这里只给选型需要的名字、端口与关键参数，**权威仍是 `GET /api/plugins`**；拿不准就查它。
+
+| 插件 | 标题 | 组件数 | 自有类型 |
+|---|---|---|---|
+| `dataio` | 数据源 | 9 | `dataio_1.0@connection` |
+| `table` | 数据处理 | 11 | — |
+| `dataset` | 数据集处理 | 3 | — |
+| `feature` | 特征 | 2 | — |
+| `ml` | 机器学习回归 | 8 | — |
+| `eval` | 评估 | 1 | — |
+| `std` | 标准类型（引擎内置） | 0 | 6 个标准类型：`table` / `array` / `number` / `string` / `boolean` / `model` |
+
+**类型分水岭**：表数据流到 `dataset.SplitXY` 为止——它把一张表拆成 `x` / `y` 两个 array；再往后（`SplitTable` → `feature.StandardScale` → 训练 → `PredictModel` → `EvaluateRegression`）全是 array，最后评估把指标汇总回一张 table。编码（`feature.OneHotEncode`）、打乱（`dataset.ShuffleTable`）这类表操作放在 `SplitXY` 之前。
+
+### 6.1 dataio「数据源」
+
+| 组件 | 输入 → 输出 | 关键参数（默认值） |
+|---|---|---|
+| `LoadCSV` 读取 CSV | — → `table` | `path`（必填）、`encoding`（utf-8 / gbk）、`sep`（`,`）、`header`（true） |
+| `LoadJSON` 读取 JSON | — → `table` | `path`（必填） |
+| `LoadExcel` 读取 Excel | — → `table` | `path`（必填）、`sheet`（空=第一张）、`header`（true） |
+| `SaveCSV` 保存 CSV | `data`（table）→ — | `path`（必填）、`encoding`（utf-8 / gbk）、`index`（false） |
+| `SaveExcel` 保存 Excel | `data`（table）→ — | `path`（必填，需 .xlsx）、`sheet`（Sheet1）、`index`（false） |
+| `ConnectOracle` 连接 Oracle | — → `db`（connection） | `host`、`service`、`user`、`password`（必填）、`port`（1521）、`timeout`（15 秒） |
+| `ConnectMySQL` 连接 MySQL | — → `db` | `host`、`database`、`user`、`password`（必填）、`port`（3306）、`charset`（utf8mb4）、`timeout`（15 秒） |
+| `ConnectSQLServer` 连接 SQL Server | — → `db` | `host`、`database`、`user`、`password`（必填）、`port`（1433）、`driver`（ODBC Driver 17 for SQL Server）、`encrypt`（no）、`trust_certificate`（false）、`timeout`（15 秒） |
+| `QueryTable` 查询表 | `db`（connection）→ `table` | `sql`（必填；单条 `SELECT` / `WITH` 查询，多语句与 `INTO OUTFILE` / `INTO DUMPFILE` 直接拒绝） |
+
+- 一个连接组件可接多个 `QueryTable` 复用，不必每次查询各带一套连接参数。
+- `QueryTable` 的保护分两层：**语句检查**对所有数据库一致——单条查询、`SELECT` / `WITH` 开头、`WITH` 的 CTE 之后必须是 `SELECT`、拒绝 `INTO OUTFILE` / `INTO DUMPFILE`（方括号标识符按 SQL Server 规则跳过）；**数据库级只读**则因驱动而异：
+  - MySQL：建连后执行 `SET SESSION TRANSACTION READ ONLY`，会话只读由数据库强制；
+  - Oracle：每次查询前 `SET TRANSACTION READ ONLY`、查完 `rollback`，只读只覆盖该次事务；
+  - SQL Server：没有数据库级只读保护，只剩上面的语句检查（`SELECT ... INTO <表>` 这类写操作拦不住）；只跑可信 SQL。
+- `password` 支持 `${变量}` 引用环境变量；读写组件的 `path` 也支持 `${变量}`，写盘类会自动建父目录。
+
+**Oracle 旧版服务器：thin / thick 模式**
+
+`ConnectOracle` 默认走 thin 模式，不需要 Oracle 客户端，支持 Oracle 服务器 12.1 及以上（更低版本会报 `DPY-3010`）。要连 12.1 之前的旧版，在**启动 Engine / Studio / Platform 的进程环境变量**里设置 `ORACLE_CLIENT_LIB=<Instant Client 目录>`（该目录必须含 `oci.dll`，即 Instant Client 解压后的目录；路径按实际安装写），插件会在首次连接前调用 `init_oracle_client` 切到 thick 模式。
+
+- 该变量只影响 Oracle 连接；不设置时行为不变，仍走 thin。
+- 同一进程内 thick 初始化只发生一次，初始化后不能再切回 thin。
+- 目录不对或缺少 `oci.dll` 时报「启用 Oracle thick 模式失败（ORACLE_CLIENT_LIB=…）」。
+
+### 6.2 table「数据处理」
+
+输入 `data`（table），输出 `table`；`ConcatTables` 是两张表。
+
+| 组件 | 关键参数（默认值） |
+|---|---|
+| `SelectColumns` 选择列 | `columns`（必填数组）、`strict`（true：缺列报错） |
+| `DropColumns` 删除列 | `columns`（必填数组） |
+| `RenameColumns` 重命名列 | `mapping`（必填，JSON 对象，如 `{"old": "new"}`） |
+| `CastColumn` 转换列类型 | `column`、`to`（int / float / str / bool / datetime，必填）、`errors`（raise / coerce） |
+| `FilterRows` 筛选行 | `column`、`op`（eq / ne / gt / ge / lt / le / in / contains / notnull / isnull，必填）、`value`（按 JSON 写） |
+| `SortRows` 排序 | `by`（必填数组）、`ascending`（true） |
+| `HeadRows` 取前 N 行 | `n`（5） |
+| `ConcatTables` 纵向拼接 | `first`、`second`（两张表）→ `table`；`ignore_index`（true） |
+| `FillMissing` 填充缺失值 | `columns`（空=全部）、`strategy`（mean / median / mode / constant，必填）、`value`（constant 时）；可选接 `reference` 参考表 |
+| `DropMissing` 删除缺失行 | `columns`（空=全部）、`how`（any / all） |
+| `ValueCounts` 值计数 | `column`（必填）、`normalize`（false：输出次数） |
+
+### 6.3 dataset「数据集处理」
+
+| 组件 | 输入 → 输出 | 关键参数（默认值） |
+|---|---|---|
+| `SplitXY` 拆分 X / Y | `data`（table）→ `x`、`y`（array） | `feature`（必填数组）、`target`（必填） |
+| `SplitTable` 切分训练/测试 | `x`、`y`（array）→ `x_train`、`x_test`、`y_train`、`y_test` | `test_size`（0.2）、`seed`（0） |
+| `ShuffleTable` 打乱行序 | `data`（table）→ `table` | `seed`（0） |
+
+### 6.4 feature「特征」
+
+| 组件 | 输入 → 输出 | 关键参数（默认值） |
+|---|---|---|
+| `OneHotEncode` 独热编码 | `data`（table）→ `table` | `columns`（必填数组）、`max_values`（20）、`keep_original`（false） |
+| `StandardScale` 标准化 | `x`（array）→ `x`（array） | 无 |
+
+### 6.5 ml「机器学习回归」
+
+5 个训练组件都是 `x`、`y`（array）→ `model`（`std_1.0@model`）：
+
+| 组件 | 关键参数（默认值） |
+|---|---|
+| `LinearRegression` 线性回归 | `fit_intercept`（true） |
+| `Ridge` 岭回归 | `alpha`（1.0）、`fit_intercept`（true） |
+| `Lasso` Lasso 回归 | `alpha`（1.0）、`max_iter`（1000） |
+| `RandomForestRegressor` 随机森林回归 | `n_estimators`（100）、`max_depth`（空=不限）、`random_state`（空） |
+| `GradientBoostingRegressor` 梯度提升回归 | `n_estimators`（100）、`learning_rate`（0.1）、`max_depth`（3） |
+
+| 组件 | 输入 → 输出 | 关键参数（默认值） |
+|---|---|---|
+| `PredictModel` 通用预测 | `model`（model）+ `x`（array）→ `predictions`（array） | 无 |
+| `SaveModel` 保存模型 | `model`（model）→ `model` | `path`（必填） |
+| `LoadModel` 加载模型 | — → `model`（model） | `path`（必填） |
+
+模型文件与插件版本、模型类绑定：版本或类不匹配时 `LoadModel` 直接报错。反序列化会执行文件里的代码，只加载可信来源的文件。
+
+### 6.6 eval「评估」
+
+| 组件 | 输入 → 输出 | 关键参数（默认值） |
+|---|---|---|
+| `EvaluateRegression` 回归评估 | `y_true`、`y_pred`（array）→ `metrics`（table，两列 metric / value） | `metrics`（默认 `["mse", "rmse", "mae", "r2", "mape"]`） |

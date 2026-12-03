@@ -1,0 +1,6 @@
+pandas
+openpyxl
+oracledb
+PyMySQL
+cryptography
+pyodbc

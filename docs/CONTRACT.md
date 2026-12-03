@@ -11,7 +11,7 @@
 - **不依赖任何具体插件**。一个插件都没有，或者只有第三方插件、官方插件全删光，引擎照样能加载、校验、执行工作流。
 - **不认识 studio 和 frontend**。`engine/` 下的源码不出现、不 import 这两个目录的任何东西，也不为 studio 加任何兼容分支。依赖方向只有一个：studio → engine。
 - **插件目录可缺省**。全局目录是引擎包同级的 `plugins/`（与当前工作目录无关），缺失只警告不中断；`-p/--plugins-dir` 可重复，追加扫描任意多个插件根目录（根下是插件子目录）。
-- **标准类型属于引擎**。`std_1.0@*` 五个类型和 `PredictorModel` 契约定义在 `engine/stdtypes.py`，不由任何插件提供。
+- **标准类型属于引擎**。`std_1.0@*` 六个类型和 `PredictorModel` 契约定义在 `engine/stdtypes.py`，不由任何插件提供。
 
 ---
 
@@ -84,6 +84,8 @@ class LoadCSV(Component):
 
 `invoke` 返回的键集合必须与 `output_schema()` 的键集合**完全相等**，多一个少一个都是执行错误。
 
+同一个组件实例可能被多次 `invoke`（平台 `prepare` 一次、反复执行同一张图）：`__init__` 只调用一次，`invoke` 可能调用多次，实现必须自行保证可重入、不在实例上留跨次残留状态。
+
 `name` / `title` / `desc` 都必须是字符串：`title` 不是字符串会在**插件加载期**报错，而不是等到 Studio 拼载荷时才炸。
 
 ---
@@ -105,6 +107,7 @@ class LoadCSV(Component):
 | 类型 | 含义 | 绑定的契约 |
 |---|---|---|
 | `std_1.0@table` | pandas.DataFrame | 无（运行时不做类型检查） |
+| `std_1.0@array` | 数组：二维 `numpy.ndarray`，`ndim == 2`、dtype 仅数值与布尔（kind ∈ `b/i/u/f`），0 行/0 列合法 | 无（不绑定抽象基类；`check_array()` 供插件在边界自查，不合法抛 `ValueError` 且文案带类型 ID） |
 | `std_1.0@number` | int / float | 无 |
 | `std_1.0@string` | 字符串 | 无 |
 | `std_1.0@boolean` | 布尔 | 无 |
@@ -177,11 +180,14 @@ class LoadCSV(Component):
   "name": "regression_demo",
   "env": {"DATA_DIR": "D:\\data"},
   "nodes": [
-    {"id": "n1", "plugin": "fileio", "component": "LoadCSV",
-     "config": {"path": "${workspace}/data.csv"}, "inputs": {}},
-    {"id": "n2", "plugin": "ml", "component": "LinearRegression",
+    {"id": "n1", "plugin": "dataio", "component": "LoadCSV",
+     "config": {"path": "${DATA_DIR}/data.csv"}, "inputs": {}},
+    {"id": "n2", "plugin": "dataset", "component": "SplitXY",
      "config": {"feature": ["x"], "target": "y"},
-     "inputs": {"data": {"from": "n1", "port": "table"}}}
+     "inputs": {"data": {"from": "n1", "port": "table"}}},
+    {"id": "n3", "plugin": "ml", "component": "LinearRegression",
+     "inputs": {"x": {"from": "n2", "port": "x"},
+                "y": {"from": "n2", "port": "y"}}}
   ]
 }
 ```
@@ -296,7 +302,7 @@ Studio 是两层进程：
 
 | 方法 | 路径 | 响应 |
 |---|---|---|
-| GET | `/api/health` | `{"ok":true,"engine":"0.8.1","plugins":6,"components":27}` |
+| GET | `/api/health` | `{"ok":true,"engine":"0.8.1","plugins":7,"components":34}` |
 | GET | `/api/plugins` | `{"plugins":[{name,version,title,types:[{id,desc}],components:[{name,title,desc,config_schema,input_schema,output_schema}]}]}` |
 | GET | `/api/project` | `{"ok":true,"root","name","launcher","plugins":{"global":n,"project":n},"skipped":[{"file","path","reason","source"}],"errors":[]}` |
 | GET | `/api/tree` | `?path=<项目内相对路径>`（空串=项目根）→ `{"ok":true,"path","entries":[{name,path,kind:"dir"\|"file",size?}],"errors":[]}`，只列一层，目录在前 |

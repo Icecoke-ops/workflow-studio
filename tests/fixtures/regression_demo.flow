@@ -3,7 +3,7 @@
   "nodes": [
     {
       "id": "n1",
-      "plugin": "fileio",
+      "plugin": "dataio",
       "component": "LoadCSV",
       "config": {
         "path": "${workspace}/data.csv"
@@ -12,10 +12,11 @@
     },
     {
       "id": "n2",
-      "plugin": "split",
-      "component": "SplitTable",
+      "plugin": "dataset",
+      "component": "SplitXY",
       "config": {
-        "seed": 42
+        "feature": ["x"],
+        "target": "y"
       },
       "inputs": {
         "data": { "from": "n1", "port": "table" }
@@ -23,52 +24,49 @@
     },
     {
       "id": "n3",
-      "plugin": "ml",
-      "component": "LinearRegression",
+      "plugin": "dataset",
+      "component": "SplitTable",
       "config": {
-        "feature": ["x"],
-        "target": "y"
+        "seed": 42
       },
       "inputs": {
-        "data": { "from": "n2", "port": "train" }
+        "x": { "from": "n2", "port": "x" },
+        "y": { "from": "n2", "port": "y" }
       }
     },
     {
       "id": "n4",
-      "plugin": "split",
-      "component": "SplitXY",
-      "config": {
-        "feature": ["x"],
-        "target": "y"
-      },
+      "plugin": "ml",
+      "component": "LinearRegression",
+      "config": {},
       "inputs": {
-        "data": { "from": "n2", "port": "test" }
+        "x": { "from": "n3", "port": "x_train" },
+        "y": { "from": "n3", "port": "y_train" }
       }
     },
     {
       "id": "n5",
-      "plugin": "core",
+      "plugin": "ml",
       "component": "PredictModel",
+      "config": {},
       "inputs": {
-        "model": { "from": "n3", "port": "model" },
-        "data": { "from": "n4", "port": "x" }
+        "model": { "from": "n4", "port": "model" },
+        "x": { "from": "n3", "port": "x_test" }
       }
     },
     {
       "id": "n6",
-      "plugin": "ml",
+      "plugin": "eval",
       "component": "EvaluateRegression",
-      "config": {
-        "target": "y"
-      },
+      "config": {},
       "inputs": {
-        "true_data": { "from": "n4", "port": "y" },
-        "predictions": { "from": "n5", "port": "predictions" }
+        "y_true": { "from": "n3", "port": "y_test" },
+        "y_pred": { "from": "n5", "port": "predictions" }
       }
     },
     {
       "id": "n7",
-      "plugin": "fileio",
+      "plugin": "dataio",
       "component": "SaveCSV",
       "config": {
         "path": "${workspace}/regression_out.csv"

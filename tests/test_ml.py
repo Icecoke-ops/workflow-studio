@@ -1,5 +1,6 @@
-"""ml 插件组件行为测试：5 个回归模型、EvaluateRegression 与模型持久化。
+"""ml 插件组件行为测试：5 个回归模型、PredictModel 与模型持久化。
 
+EvaluateRegression 在 eval 插件，用例见 tests/test_eval.py。
 直接运行：python tests/test_ml.py
 """
 
@@ -43,12 +44,16 @@ def training_frame():
     return pd.DataFrame({"x1": x1, "x2": x2, "y": y})
 
 
+def training_arrays():
+    frame = training_frame()
+    return frame[["x1", "x2"]].to_numpy(), frame[["y"]].to_numpy()
+
+
 def train(component, config=None, registry=None):
-    full = {"feature": ["x1", "x2"], "target": "y"}
-    full.update(config or {})
-    return invoke(
-        registry or get_registry(), "ml", component, full, data=training_frame()
-    )["model"]
+    x, y = training_arrays()
+    return invoke(registry or get_registry(), "ml", component, config or {}, x=x, y=y)[
+        "model"
+    ]
 
 
 def assert_predicts(component, config=None):
@@ -57,8 +62,9 @@ def assert_predicts(component, config=None):
         isinstance(model, PredictorModel),
         f"{component} 的输出必须继承 PredictorModel，实际 {type(model).__name__}",
     )
-    predictions = model.predict(training_frame()[["x1", "x2"]])
-    check(len(predictions) == len(training_frame()), f"{component} 预测行数不对")
+    x, _ = training_arrays()
+    predictions = model.predict(x)
+    check(len(predictions) == len(x), f"{component} 预测行数不对")
     return model
 
 
@@ -84,100 +90,22 @@ def case_gradient_boosting():
     )
 
 
-def case_extra_columns_ignored():
-    """训练表里的 id / cat 不能进模型：预测时它们换成完全不同的值，结果也不能变。"""
-    data = training_frame()
-    data["id"] = np.arange(len(data)) + 1000
-    data["cat"] = ["a", "b"] * (len(data) // 2)
+# --------------------------------------------------------------------------
+# PredictModel
+# --------------------------------------------------------------------------
 
-    model = invoke(
-        get_registry(),
-        "ml",
-        "LinearRegression",
-        {"feature": ["x1", "x2"], "target": "y"},
-        data=data,
-    )["model"]
-
-    frame = training_frame()
-    frame["id"] = -1
-    frame["cat"] = "zzz"
-    with_extras = model.predict(frame)
-    features_only = model.predict(frame[["x1", "x2"]])
+def case_predict_model_outputs_array():
+    """PredictModel 入 x 数组、出 predictions 数组（n 行 1 列）。"""
+    model = train("LinearRegression", registry=persistence_registry())
+    x, _ = training_arrays()
+    predictions = invoke(
+        persistence_registry(), "ml", "PredictModel", {}, model=model, x=x
+    )["predictions"]
+    check(isinstance(predictions, np.ndarray), f"必须是 ndarray：{type(predictions).__name__}")
+    check(predictions.shape == (len(x), 1), f"形状应为 (n, 1)：{predictions.shape}")
     check(
-        np.allclose(with_extras, features_only),
-        "预测结果被额外列影响了：模型没有按 feature_columns 选列",
-    )
-
-
-def _evaluate_frame():
-    return pd.DataFrame({"y": [1.0, 2.0, 3.0, 4.0, 5.0]})
-
-
-def _prediction_frame():
-    return pd.DataFrame({"y_pred": [1.1, 1.9, 3.2, 3.8, 5.0]})
-
-
-def case_evaluate_metrics_match_hand_calc():
-    result = invoke(
-        get_registry(),
-        "ml",
-        "EvaluateRegression",
-        {"target": "y", "pred_column": "y_pred"},
-        true_data=_evaluate_frame(),
-        predictions=_prediction_frame(),
-    )["metrics"]
-    values = result.set_index("metric")["value"]
-
-    y_true = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
-    y_pred = np.array([1.1, 1.9, 3.2, 3.8, 5.0])
-    residual = y_true - y_pred
-    expected = {
-        "mse": float(np.mean(residual**2)),
-        "rmse": float(np.sqrt(np.mean(residual**2))),
-        "mae": float(np.mean(np.abs(residual))),
-        "r2": float(1.0 - np.sum(residual**2) / np.sum((y_true - y_true.mean()) ** 2)),
-        "mape": float(np.mean(np.abs(residual / y_true))),
-    }
-    for metric, wanted in expected.items():
-        check(metric in values.index, f"指标表缺少 {metric}：{list(values.index)}")
-        actual = float(values[metric])
-        check(
-            abs(actual - wanted) <= 1e-9,
-            f"{metric} 与手算不一致：{actual!r} vs {wanted!r}",
-        )
-
-
-def case_evaluate_row_count_mismatch():
-    predictions = _prediction_frame().iloc[:3]
-    expect_raises(
-        ValueError,
-        lambda: invoke(
-            get_registry(),
-            "ml",
-            "EvaluateRegression",
-            {"target": "y", "pred_column": "y_pred"},
-            true_data=_evaluate_frame(),
-            predictions=predictions,
-        ),
-        "行数不一致",
-    )
-
-
-def case_evaluate_mape_zero_target():
-    true_data = pd.DataFrame({"y": [0.0, 1.0, 2.0]})
-    predictions = pd.DataFrame({"y_pred": [0.1, 1.1, 2.1]})
-    expect_raises(
-        ValueError,
-        lambda: invoke(
-            get_registry(),
-            "ml",
-            "EvaluateRegression",
-            {"target": "y", "pred_column": "y_pred"},
-            true_data=true_data,
-            predictions=predictions,
-        ),
-        "mape",
-        "真实列 y",
+        np.allclose(predictions[:, 0], model.predict(x)),
+        "PredictModel 输出应与模型直接预测一致",
     )
 
 
@@ -202,10 +130,10 @@ def persistence_registry():
     return _PERSIST_REGISTRY
 
 
-def _predictions(model, frame=None):
-    data = training_frame() if frame is None else frame
+def _predictions(model, x=None):
+    data = training_arrays()[0] if x is None else x
     return invoke(
-        persistence_registry(), "core", "PredictModel", {}, model=model, data=data
+        persistence_registry(), "ml", "PredictModel", {}, model=model, x=data
     )["predictions"]
 
 
@@ -227,8 +155,8 @@ def case_save_load_roundtrip():
         _save_model(model, str(path))
         check(path.is_file(), f"SaveModel 应写出文件：{path}")
         loaded = _load_model(str(path))
-        memory_pred = _predictions(model)["y_pred"].to_numpy()
-        file_pred = _predictions(loaded)["y_pred"].to_numpy()
+        memory_pred = _predictions(model)
+        file_pred = _predictions(loaded)
     check(isinstance(loaded, PredictorModel), "读回的模型应仍是 PredictorModel")
     check(
         np.array_equal(memory_pred, file_pred),
@@ -237,7 +165,7 @@ def case_save_load_roundtrip():
 
 
 def case_save_load_cross_process():
-    """新起一个 engine run 进程加载同一模型文件，预测结果仍逐位一致。"""
+    """新起一个 engine run 进程加载同一模型文件，指标表仍逐字节一致。"""
     with tempfile.TemporaryDirectory(prefix="engine_ml_model_process_") as tmp:
         root = Path(tmp)
         model = train("LinearRegression", registry=persistence_registry())
@@ -245,19 +173,29 @@ def case_save_load_cross_process():
         _save_model(model, str(model_path))
 
         features_path = root / "features.csv"
-        training_frame()[["x1", "x2"]].head(20).to_csv(features_path, index=False)
+        training_frame().head(20).to_csv(features_path, index=False)
         # 父进程也用 LoadCSV 读同一份特征：pandas 的 CSV 解析有 1 ulp 误差，
         # 直接拿内存里的原始浮点比会误判，必须让两边喂给模型的是同一批 double。
-        loaded_features = invoke(
-            get_registry(), "fileio", "LoadCSV", {"path": str(features_path)}
+        loaded = invoke(
+            get_registry(), "dataio", "LoadCSV", {"path": str(features_path)}
         )["table"]
+        x = loaded[["x1", "x2"]].to_numpy()
+        y = loaded[["y"]].to_numpy()
+        metrics = invoke(
+            get_registry(),
+            "eval",
+            "EvaluateRegression",
+            {},
+            y_true=y,
+            y_pred=_predictions(model, x),
+        )["metrics"]
         parent_csv = root / "parent.csv"
         invoke(
             get_registry(),
-            "fileio",
+            "dataio",
             "SaveCSV",
             {"path": str(parent_csv)},
-            data=_predictions(model, loaded_features),
+            data=metrics,
         )
 
         workflow = {
@@ -265,34 +203,51 @@ def case_save_load_cross_process():
             "nodes": [
                 {
                     "id": "n1",
-                    "plugin": "fileio",
+                    "plugin": "dataio",
                     "component": "LoadCSV",
-                    "config": {"path": str(root / "features.csv")},
+                    "config": {"path": str(features_path)},
                     "inputs": {},
                 },
                 {
                     "id": "n2",
+                    "plugin": "dataset",
+                    "component": "SplitXY",
+                    "config": {"feature": ["x1", "x2"], "target": "y"},
+                    "inputs": {"data": {"from": "n1", "port": "table"}},
+                },
+                {
+                    "id": "n3",
                     "plugin": "ml",
                     "component": "LoadModel",
                     "config": {"path": str(model_path)},
                     "inputs": {},
                 },
                 {
-                    "id": "n3",
-                    "plugin": "core",
+                    "id": "n4",
+                    "plugin": "ml",
                     "component": "PredictModel",
                     "config": {},
                     "inputs": {
-                        "model": {"from": "n2", "port": "model"},
-                        "data": {"from": "n1", "port": "table"},
+                        "model": {"from": "n3", "port": "model"},
+                        "x": {"from": "n2", "port": "x"},
                     },
                 },
                 {
-                    "id": "n4",
-                    "plugin": "fileio",
+                    "id": "n5",
+                    "plugin": "eval",
+                    "component": "EvaluateRegression",
+                    "config": {},
+                    "inputs": {
+                        "y_true": {"from": "n2", "port": "y"},
+                        "y_pred": {"from": "n4", "port": "predictions"},
+                    },
+                },
+                {
+                    "id": "n6",
+                    "plugin": "dataio",
                     "component": "SaveCSV",
                     "config": {"path": str(root / "child.csv")},
-                    "inputs": {"data": {"from": "n3", "port": "predictions"}},
+                    "inputs": {"data": {"from": "n5", "port": "metrics"}},
                 },
             ],
         }
@@ -321,10 +276,10 @@ def case_save_load_cross_process():
         )
 
         child_csv = root / "child.csv"
-        check(child_csv.is_file(), "子进程应写出预测 CSV")
+        check(child_csv.is_file(), "子进程应写出指标 CSV")
         check(
             child_csv.read_bytes() == parent_csv.read_bytes(),
-            "跨进程加载模型后的预测与父进程不一致",
+            "跨进程加载模型后的指标与父进程不一致",
         )
 
 
@@ -337,10 +292,7 @@ def case_save_load_workspace_expansion():
         check(target.is_file(), f"${{workspace}} 应展开到临时目录：{target}")
         loaded = _load_model("${workspace}/model.pkl")
         check(
-            np.array_equal(
-                _predictions(model)["y_pred"].to_numpy(),
-                _predictions(loaded)["y_pred"].to_numpy(),
-            ),
+            np.array_equal(_predictions(model), _predictions(loaded)),
             "经 ${workspace} 读回的模型预测不一致",
         )
 
@@ -368,18 +320,40 @@ def case_load_model_missing_file():
         )
 
 
-def case_save_model_missing_parent_dir():
-    """与 SaveCSV 一致：父目录不存在就报错，不偷偷建目录。"""
+def case_save_model_creates_missing_parent_dir():
+    """父目录不存在时自建：保存成功、目录出现、LoadModel 能读回且预测一致。"""
+    model = train("LinearRegression", registry=persistence_registry())
     with tempfile.TemporaryDirectory(prefix="engine_ml_model_dir_") as tmp:
-        model = train("LinearRegression", registry=persistence_registry())
-        target = Path(tmp) / "no_such_dir" / "model.pkl"
-        expect_raises(
-            ValueError, lambda: _save_model(model, str(target)), "写入模型失败", str(target)
-        )
+        target = Path(tmp) / "no_such_dir" / "sub" / "model.pkl"
+        check(not target.parent.exists(), f"前置条件：父目录不应存在：{target.parent}")
+        _save_model(model, str(target))
+        check(target.is_file(), f"SaveModel 应写出文件：{target}")
+        check(target.parent.is_dir(), f"SaveModel 应自动创建父目录：{target.parent}")
+        loaded = _load_model(str(target))
         check(
-            not target.parent.exists(),
-            f"SaveModel 不应自动创建父目录：{target.parent}",
+            np.array_equal(_predictions(model), _predictions(loaded)),
+            "自动建目录保存后读回的模型预测不一致",
         )
+
+
+def case_save_model_create_parent_fails():
+    """中间段是文件时建目录失败：报「创建父目录失败」并带出错的那段路径。"""
+    model = train("LinearRegression", registry=persistence_registry())
+    with tempfile.TemporaryDirectory(prefix="engine_ml_model_blocked_") as tmp:
+        blocker = Path(tmp) / "blocker"
+        blocker.write_text("not a dir", encoding="utf-8")
+        target = blocker / "sub" / "model.pkl"
+        exc = expect_raises(
+            ValueError,
+            lambda: _save_model(model, str(target)),
+            "创建父目录失败",
+            str(target.parent),
+            str(blocker),
+        )
+    check(
+        "写入模型失败" not in str(exc),
+        f"建目录失败应报创建父目录，而不是写入失败：{exc}",
+    )
 
 
 def case_save_model_passthrough():
@@ -411,8 +385,8 @@ def case_load_model_engine_version_mismatch_warns():
         with redirect_stderr(err):
             loaded = _load_model(str(path))
         text = err.getvalue()
-        memory_pred = _predictions(model)["y_pred"].to_numpy()
-        file_pred = _predictions(loaded)["y_pred"].to_numpy()
+        memory_pred = _predictions(model)
+        file_pred = _predictions(loaded)
     check("[警告]" in text, f"引擎版本不符应有 [警告]：{text!r}")
     check("0.0.9" in text, f"警告应带存档里的引擎版本：{text!r}")
     check(ENGINE_VERSION in text, f"警告应带当前引擎版本：{text!r}")
@@ -466,17 +440,15 @@ CASES = [
     ("Lasso 训练并输出 PredictorModel", case_lasso),
     ("RandomForestRegressor 训练并输出 PredictorModel", case_random_forest),
     ("GradientBoostingRegressor 训练并输出 PredictorModel", case_gradient_boosting),
-    ("额外列（id/cat）不参与预测", case_extra_columns_ignored),
-    ("EvaluateRegression 五项指标与手算一致", case_evaluate_metrics_match_hand_calc),
-    ("EvaluateRegression 行数不一致报错", case_evaluate_row_count_mismatch),
-    ("EvaluateRegression mape 遇真实值 0 报错指列名", case_evaluate_mape_zero_target),
+    ("PredictModel 入 x 数组、出 predictions 数组", case_predict_model_outputs_array),
     ("SaveModel/LoadModel 同进程往返预测逐位一致", case_save_load_roundtrip),
-    ("新进程加载保存的模型并复现预测", case_save_load_cross_process),
+    ("新进程加载保存的模型并复现指标", case_save_load_cross_process),
     ("SaveModel/LoadModel 支持 ${workspace} 展开", case_save_load_workspace_expansion),
     ("LoadModel 读非模型文件报「不是模型文件」", case_load_model_not_model_file),
     ("LoadModel magic 不符报「不是模型文件」", case_load_model_wrong_magic),
     ("LoadModel 文件不存在报路径", case_load_model_missing_file),
-    ("SaveModel 父目录不存在报错且不建目录", case_save_model_missing_parent_dir),
+    ("SaveModel 父目录不存在时自建并读回一致", case_save_model_creates_missing_parent_dir),
+    ("SaveModel 建目录失败报「创建父目录失败」并带路径", case_save_model_create_parent_fails),
     ("SaveModel 原样透传模型对象", case_save_model_passthrough),
     ("引擎版本不符只警告且预测逐位一致", case_load_model_engine_version_mismatch_warns),
     ("插件版本不符硬错并给两个版本号", case_load_model_plugin_version_mismatch),

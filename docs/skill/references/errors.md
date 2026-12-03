@@ -157,7 +157,7 @@ elif not body.get("ok"):  # 业务层
 ```
 
 ```text
-[执行失败] 节点 load（fileio.LoadCSV）执行失败：…
+[执行失败] 节点 load（dataio.LoadCSV）执行失败：…
 ```
 
 ```text
@@ -192,4 +192,5 @@ elif not body.get("ok"):  # 业务层
 - `/api/run` 会真的执行节点：`SaveCSV` 会覆盖同名文件，`LoadModel` 会反序列化文件（可能执行代码）。只跑可信工作流。
 - `/api/delete` 删除文件或空目录（目录非空回 `ok:false`）；删除不可恢复。
 - 项目路径被锁在项目根内，越界一律业务失败。
-- **不要改产品代码**（`engine/`、`studio/`、`frontend/`、`plugins/`、`tests/`）；发布、提交、打 tag 不在这个 skill 的职责内。
+- 运行平台没有认证、只做来源 IP 白名单；不要把它暴露到网络。平台的 zip 会执行插件代码，只提交可信来源。
+- **不要改产品代码**（`engine/`、`studio/`、`frontend/`、`plugins/`、`tests/`）；发版、提交、打 tag 不在这个 skill 的职责内。

@@ -1,6 +1,6 @@
-"""fileio 插件组件测试：CSV / Excel 读写与路径里的 ${变量} 展开。
+"""dataio 插件组件测试：CSV / Excel 读写与路径里的 ${变量} 展开。
 
-直接运行：python tests/test_fileio.py
+直接运行：python tests/test_dataio.py
 """
 
 import os
@@ -37,27 +37,27 @@ def table(plugin, name, config=None, **inputs):
 # ---- LoadCSV ----
 
 def case_load_csv_plain():
-    with tempfile.TemporaryDirectory(prefix="engine_fileio_test_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
         path = Path(tmp) / "data.csv"
         path.write_text("x,y\n1,2\n3,4\n", encoding="utf-8")
-        result = table("fileio", "LoadCSV", {"path": str(path)})
+        result = table("dataio", "LoadCSV", {"path": str(path)})
     check(list(result.columns) == ["x", "y"], f"列名不对：{list(result.columns)}")
     check(list(result["x"]) == [1, 3], f"数据不对：{result['x'].tolist()}")
 
 
 def case_load_csv_sep():
-    with tempfile.TemporaryDirectory(prefix="engine_fileio_test_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
         path = Path(tmp) / "data.txt"
         path.write_text("x;y\n1;2\n", encoding="utf-8")
-        result = table("fileio", "LoadCSV", {"path": str(path), "sep": ";"})
+        result = table("dataio", "LoadCSV", {"path": str(path), "sep": ";"})
     check(list(result.columns) == ["x", "y"], f"分号分隔没生效：{list(result.columns)}")
 
 
 def case_load_csv_no_header():
-    with tempfile.TemporaryDirectory(prefix="engine_fileio_test_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
         path = Path(tmp) / "data.csv"
         path.write_text("1,2\n3,4\n", encoding="utf-8")
-        result = table("fileio", "LoadCSV", {"path": str(path), "header": False})
+        result = table("dataio", "LoadCSV", {"path": str(path), "header": False})
     check(
         list(result.columns) == [0, 1],
         f"header=False 时列名应是 0、1：{list(result.columns)}",
@@ -66,10 +66,10 @@ def case_load_csv_no_header():
 
 
 def case_load_csv_gbk():
-    with tempfile.TemporaryDirectory(prefix="engine_fileio_test_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
         path = Path(tmp) / "data.csv"
         path.write_bytes("名称,值\n甲,1\n".encode("gbk"))
-        result = table("fileio", "LoadCSV", {"path": str(path), "encoding": "gbk"})
+        result = table("dataio", "LoadCSV", {"path": str(path), "encoding": "gbk"})
     check(list(result.columns) == ["名称", "值"], f"中文列名不对：{list(result.columns)}")
     check(result["名称"].iloc[0] == "甲", f"中文内容不对：{result['名称'].tolist()}")
 
@@ -83,18 +83,18 @@ def _write_workbook(path):
 
 
 def case_load_excel_default_sheet():
-    with tempfile.TemporaryDirectory(prefix="engine_fileio_test_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
         path = Path(tmp) / "book.xlsx"
         _write_workbook(path)
-        result = table("fileio", "LoadExcel", {"path": str(path)})
+        result = table("dataio", "LoadExcel", {"path": str(path)})
     check(list(result.columns) == ["a"], f"默认应读第一个 sheet：{list(result.columns)}")
 
 
 def case_load_excel_named_sheet():
-    with tempfile.TemporaryDirectory(prefix="engine_fileio_test_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
         path = Path(tmp) / "book.xlsx"
         _write_workbook(path)
-        result = table("fileio", "LoadExcel", {"path": str(path), "sheet": "Second"})
+        result = table("dataio", "LoadExcel", {"path": str(path), "sheet": "Second"})
     check(list(result.columns) == ["b"], f"指定 sheet 没生效：{list(result.columns)}")
 
 
@@ -102,7 +102,7 @@ def case_load_excel_named_sheet():
 
 def case_save_csv_empty_output():
     """SaveCSV 输出端口为空，执行器必须接受 {}；回读内容要与写入一致。"""
-    with tempfile.TemporaryDirectory(prefix="engine_fileio_test_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
         written = Path(tmp) / "out.csv"
         raw = {
             "name": "save",
@@ -110,7 +110,7 @@ def case_save_csv_empty_output():
                 source_node(tmp),
                 node(
                     "n2",
-                    "fileio",
+                    "dataio",
                     "SaveCSV",
                     {"path": str(written)},
                     {"data": {"from": "n1", "port": "table"}},
@@ -121,7 +121,7 @@ def case_save_csv_empty_output():
         check(results["n2"].outputs == {}, f"空输出应为 {{}}：{results['n2'].outputs}")
         check(written.is_file(), f"应写出 {written}")
         original = results["n1"].outputs["table"]
-        back = table("fileio", "LoadCSV", {"path": str(written)})
+        back = table("dataio", "LoadCSV", {"path": str(written)})
     check(list(back.columns) == list(original.columns), "回读列名应与写入一致")
     check(
         np.allclose(back.to_numpy(dtype=float), original.to_numpy(dtype=float)),
@@ -129,10 +129,75 @@ def case_save_csv_empty_output():
     )
 
 
+# ---- SaveCSV / SaveExcel：父目录自动创建 ----
+
+def case_save_csv_creates_parent_dir():
+    """父目录不存在时自建：写盘成功、目录出现、回读一致。"""
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
+        written = Path(tmp) / "no_such_dir" / "sub" / "out.csv"
+        check(not written.parent.exists(), f"前置条件：父目录不应存在：{written.parent}")
+        frame = pd.DataFrame({"x": [1, 3], "y": [2, 4]})
+        invoke(get_registry(), "dataio", "SaveCSV", {"path": str(written)}, data=frame)
+        check(written.is_file(), f"SaveCSV 应写出 {written}")
+        check(written.parent.is_dir(), f"SaveCSV 应自动创建父目录：{written.parent}")
+        back = table("dataio", "LoadCSV", {"path": str(written)})
+    check(list(back.columns) == ["x", "y"], f"回读列名不对：{list(back.columns)}")
+    check(list(back["x"]) == [1, 3], f"回读数据不对：{back['x'].tolist()}")
+
+
+def case_save_excel_creates_parent_dir():
+    """父目录不存在时自建：写盘成功、目录出现、回读一致。"""
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
+        written = Path(tmp) / "no_such_dir" / "sub" / "out.xlsx"
+        check(not written.parent.exists(), f"前置条件：父目录不应存在：{written.parent}")
+        invoke(
+            get_registry(),
+            "dataio",
+            "SaveExcel",
+            {"path": str(written), "sheet": "Auto"},
+            data=pd.DataFrame({"a": [1, 2]}),
+        )
+        check(written.is_file(), f"SaveExcel 应写出 {written}")
+        check(written.parent.is_dir(), f"SaveExcel 应自动创建父目录：{written.parent}")
+        back = table("dataio", "LoadExcel", {"path": str(written), "sheet": "Auto"})
+    check(list(back.columns) == ["a"], f"回读列名不对：{list(back.columns)}")
+    check(list(back["a"]) == [1, 2], f"回读数据不对：{back['a'].tolist()}")
+
+
+def _assert_parent_create_fails(component, filename):
+    """中间段是文件时建目录失败：报「创建父目录失败」并带出错的那段路径。"""
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
+        blocker = Path(tmp) / "blocker"
+        blocker.write_text("not a dir", encoding="utf-8")
+        target = blocker / "sub" / filename
+        exc = expect_raises(
+            ValueError,
+            lambda: invoke(
+                get_registry(),
+                "dataio",
+                component,
+                {"path": str(target)},
+                data=pd.DataFrame({"x": [1]}),
+            ),
+            "创建父目录失败",
+            str(target.parent),
+            str(blocker),
+        )
+    check("写入失败" not in str(exc), f"建目录失败应报创建父目录，而不是写入失败：{exc}")
+
+
+def case_save_csv_create_parent_fails():
+    _assert_parent_create_fails("SaveCSV", "out.csv")
+
+
+def case_save_excel_create_parent_fails():
+    _assert_parent_create_fails("SaveExcel", "out.xlsx")
+
+
 # ---- 路径里的 ${变量} ----
 
 def case_workspace_expanded():
-    with tempfile.TemporaryDirectory(prefix="engine_fileio_test_") as tmp, env_guard():
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp, env_guard():
         (Path(tmp) / "data.csv").write_text("x,y\n1,2\n3,4\n", encoding="utf-8")
         os.environ["workspace"] = tmp
         raw = {
@@ -140,7 +205,7 @@ def case_workspace_expanded():
             "nodes": [
                 node(
                     "n1",
-                    "fileio",
+                    "dataio",
                     "LoadCSV",
                     {"path": "${workspace}/data.csv"},
                 )
@@ -160,7 +225,7 @@ def case_undefined_env_fails():
             "nodes": [
                 node(
                     "n1",
-                    "fileio",
+                    "dataio",
                     "LoadCSV",
                     {"path": "${ENGINE_CSV_NOPE}/data.csv"},
                 )
@@ -184,13 +249,17 @@ CASES = [
     ("LoadExcel 默认读第一个 sheet", case_load_excel_default_sheet),
     ("LoadExcel 指定 sheet", case_load_excel_named_sheet),
     ("SaveCSV 空输出被接受且回读一致", case_save_csv_empty_output),
+    ("SaveCSV 父目录不存在时自建并回读一致", case_save_csv_creates_parent_dir),
+    ("SaveExcel 父目录不存在时自建并回读一致", case_save_excel_creates_parent_dir),
+    ("SaveCSV 建目录失败报「创建父目录失败」并带路径", case_save_csv_create_parent_fails),
+    ("SaveExcel 建目录失败报「创建父目录失败」并带路径", case_save_excel_create_parent_fails),
     ("${workspace} 展开后能读到 CSV", case_workspace_expanded),
     ("未定义变量导致执行失败且提示变量名", case_undefined_env_fails),
 ]
 
 
 def main():
-    return run_cases("fileio", CASES)
+    return run_cases("dataio", CASES)
 
 
 if __name__ == "__main__":

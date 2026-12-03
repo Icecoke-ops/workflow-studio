@@ -285,7 +285,7 @@ def invoke(registry, plugin, name, config=None, **inputs):
 
 
 def write_demo_data(directory, filename="data.csv"):
-    """regression_demo 的输入数据：y = 2x + 1 + 0.5*N(0,1)，200 行，R² 约 0.99。
+    """regression_demo 的输入数据：y = 2x + 1 + 0.5*N(0,1)，200 行，R^2 约 0.99。
 
     别用 3 行的迷你 CSV：20% 的测试集只剩 1 行，sklearn 的 r2 会打
     UndefinedMetricWarning 到 stderr，CLI 用例会因此误判「有错误输出」。
@@ -302,7 +302,7 @@ def write_demo_data(directory, filename="data.csv"):
 
 
 def source_node(directory, node_id="n1", filename="data.csv"):
-    """table 类工作流的源头：写一个临时 CSV 并返回 ``fileio.LoadCSV`` 节点。
+    """table 类工作流的源头：写一个临时 CSV 并返回 ``dataio.LoadCSV`` 节点。
 
     插件层没有「造数据」组件了，要真正 run 的用例都得先落一个文件；路径用绝对路径，
     调用方就不用再为每个用例折腾 ``${workspace}``。
@@ -311,7 +311,7 @@ def source_node(directory, node_id="n1", filename="data.csv"):
     path.write_text("x,y\n0,1\n1,3\n2,5\n", encoding="utf-8")
     return {
         "id": node_id,
-        "plugin": "fileio",
+        "plugin": "dataio",
         "component": "LoadCSV",
         "config": {"path": str(path)},
         "inputs": {},

@@ -8,8 +8,12 @@ const FALLBACK_COLOR = '#909399'
 
 function portDisplay(types, labels, typeDescs) {
   const short = labels.length > 1 ? `${labels[0]} +${labels.length - 1}` : labels[0]
+  // 标准类型的描述常常就是类型名本身（数组 -> 数组），别拼成「数组 — 数组」
   const full = types
-    .map((id, index) => `${labels[index]}${typeDescs[id] ? ` — ${typeDescs[id]}` : ''}`)
+    .map((id, index) => {
+      const desc = typeDescs[id]
+      return desc && desc !== labels[index] ? `${labels[index]} — ${desc}` : labels[index]
+    })
     .join('\n')
   return { short, full }
 }

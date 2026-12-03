@@ -1,5 +1,7 @@
 # workflow-studio API 参考
 
+> 本文只覆盖 Studio（launcher + 项目服务）、engine CLI 与调试 WebSocket。发布后的图由独立的运行平台托管，接口见 [platform.md](platform.md)。
+
 > **定位**：本文是底层 HTTP 参考，日常操作一律用本包 `scripts/` 里的命令；只有脚本没覆盖的路由（目前 `/api/debug/start`、`/api/debug/stop`、launcher 的 `/api/fs/dirs`）才需要看这里手写请求。
 > **读这份文件的时机**：需要某个接口的字段级细节、状态码、底层协议，或排查脚本报错对应的 HTTP 行为时。
 
@@ -64,6 +66,7 @@ POST 若带 `Origin`，必须与 Host 同源（`http://127.0.0.1:<端口>` 或 `
 | 全部 GET | 同步 | 无 |
 | `POST /api/validate` | 同步；子进程校验 | 无 |
 | `POST /api/run` | **同步阻塞**到全部节点执行完 | 在运行子进程里执行节点（可能写文件、写模型），环境变量改动随子进程结束消失 |
+| `POST /api/publish` | 同步等平台返回（最长 60 秒） | 读 flow 与插件目录、POST 平台；平台侧开始初始化 |
 | `POST /api/file` 等 | 同步 | 落盘 |
 | `POST /api/debug/start` | 同步等子进程就绪（最长 10 秒） | 起调试子进程 |
 | `POST /api/projects/restart` | 同步等新子进程就绪 | 杀掉旧进程、起新进程 |
@@ -229,7 +232,7 @@ Content-Type: application/json
 
 ---
 
-## 2. 项目服务：13 条路径 / 14 个操作
+## 2. 项目服务：14 条路径 / 15 个操作
 
 以下 `BASE` 指 `project.url`，例如 `http://127.0.0.1:51234`。
 
@@ -242,7 +245,7 @@ GET http://127.0.0.1:51234/api/health
 ```
 
 ```json
-{"ok": true, "engine": "0.8.1", "plugins": 6, "components": 27}
+{"ok": true, "engine": "0.8.1", "plugins": 7, "components": 34}
 ```
 
 ### GET /api/plugins
@@ -262,18 +265,21 @@ GET http://127.0.0.1:51234/api/plugins
       "title": "标准类型",
       "types": [
         {"id": "std_1.0@table", "desc": "表格数据（pandas.DataFrame）"},
+        {"id": "std_1.0@array", "desc": "数组"},
         {"id": "std_1.0@number", "desc": "数值（int 或 float）"},
         {"id": "std_1.0@string", "desc": "字符串"},
         {"id": "std_1.0@boolean", "desc": "布尔值"},
-        {"id": "std_1.0@model", "desc": "预测模型，载体必须继承 PredictorModel 并实现 predict(frame)"}
+        {"id": "std_1.0@model", "desc": "预测模型，载体必须继承 PredictorModel 并实现 predict(x)"}
       ],
       "components": []
     },
     {
-      "name": "fileio",
+      "name": "dataio",
       "version": "1.0",
-      "title": "数据读写",
-      "types": [],
+      "title": "数据源",
+      "types": [
+        {"id": "dataio_1.0@connection", "desc": "数据库连接，可被多个查询组件复用"}
+      ],
       "components": [
         {
           "name": "LoadCSV",
@@ -310,6 +316,8 @@ GET http://127.0.0.1:51234/api/plugins
 }
 ```
 
+示例只截取 `std` 与 `dataio.LoadCSV`；真实响应列出 7 个插件、34 个组件。
+
 字段含义：
 
 - `plugins[].name` → 写进节点 `plugin` 的值（短名，**不带版本**）。
@@ -333,7 +341,7 @@ GET http://127.0.0.1:51234/api/project
   "root": "D:\\work\\demo",
   "name": "demo",
   "launcher": "http://127.0.0.1:8765",
-  "plugins": {"global": 5, "project": 0},
+  "plugins": {"global": 6, "project": 0},
   "skipped": [],
   "errors": []
 }
@@ -342,7 +350,7 @@ GET http://127.0.0.1:51234/api/project
 **项目级插件**：全局 `plugins/` 与项目根下 `plugins/` 在项目服务**启动时**一起加载，合并进同一个 registry（`/api/plugins` 里并列出现）——`/api/plugins`、`/api/project` 与 `skipped` 反映的都是这份**启动快照**。`/api/run`、`/api/validate` 每次起子进程都从磁盘重扫插件根：改已有插件代码、新建项目 `plugins/<name>/`，下一次校验/执行就生效，**不需要 restart**；要让 `GET /api/plugins`、`GET /api/project` 的 schema / `skipped` / 计数更新，仍需 `POST /api/projects/restart`。项目插件是项目内文件，装/改/删/改名只能用 `POST /api/mkdir` + `POST /api/file` / `POST /api/rename` / `POST /api/delete` 写，**不要**用本地文件工具或自己写脚本直接操作磁盘；全局 `plugins/` 智能体不要动。
 
 - `plugins.global`：来自引擎自带 `plugins/`；`plugins.project`：来自本项目根下 `plugins/`。插件是这两个根下的**子目录**（目录名 == 插件名），zip 不是加载格式。
-- 内置 `std` 不是目录里的插件，**不计入这两个数**：`health.plugins = global + project + 1`（例如 `5 + 0 + 1 = 6`）。
+- 内置 `std` 不是目录里的插件，**不计入这两个数**：`health.plugins = global + project + 1`（例如 `6 + 0 + 1 = 7`）。
 - 加载失败只进下面的 `skipped`，`health` 不归零；同名冲突或 schema 不合法才是硬错误：`/api/project` 回 `ok:false`、`health.plugins` 归零，文件接口照常可用；这种启动就失败的状态下 `validate` / `run` 会直接返回加载错误，删掉/改名冲突目录后必须 restart 恢复。
 - 插件目录结构、最小可跑骨架、安装路径（项目插件用 `POST /api/mkdir` + `POST /api/file` 写进来，下一次 `run` / `validate` 即加载；禁止本地文件工具；全局插件只能由用户/宿主装，智能体不要动）见 `references/plugins.md`。
 - `skipped`：被跳过的条目，形状 `[{"file": "...", "path": "...", "reason": "...", "source": "global"|"project"}]`。只表示**没有 `components.py` 的子目录**，或宽容模式下加载失败的插件；根下的 `*.zip` 等**文件**直接忽略，不会出现在这里。跳过不算错误，`ok` 仍为 `true`。
@@ -506,7 +514,7 @@ POST http://127.0.0.1:51234/api/delete
 POST http://127.0.0.1:51234/api/validate
 Content-Type: application/json
 
-{"workflow": {"name": "最小示例：读取 CSV", "nodes": [{"id": "load", "plugin": "fileio", "component": "LoadCSV", "config": {"path": "data.csv"}}]}}
+{"workflow": {"name": "最小示例：读取 CSV", "nodes": [{"id": "load", "plugin": "dataio", "component": "LoadCSV", "config": {"path": "data.csv"}}]}}
 ```
 
 成功：
@@ -545,7 +553,7 @@ Content-Type: application/json
 POST http://127.0.0.1:51234/api/run
 Content-Type: application/json
 
-{"workflow": {"name": "两节点：读取 CSV 后选列", "env": {"INPUT": "data.csv"}, "nodes": [{"id": "load", "plugin": "fileio", "component": "LoadCSV", "config": {"path": "${INPUT}", "encoding": "utf-8", "sep": ",", "header": true}}, {"id": "select", "plugin": "table", "component": "SelectColumns", "config": {"columns": ["a"], "strict": true}, "inputs": {"data": {"from": "load", "port": "table"}}}]}}
+{"workflow": {"name": "两节点：读取 CSV 后选列", "env": {"INPUT": "data.csv"}, "nodes": [{"id": "load", "plugin": "dataio", "component": "LoadCSV", "config": {"path": "${INPUT}", "encoding": "utf-8", "sep": ",", "header": true}}, {"id": "select", "plugin": "table", "component": "SelectColumns", "config": {"columns": ["a"], "strict": true}, "inputs": {"data": {"from": "load", "port": "table"}}}]}}
 ```
 
 成功：
@@ -559,7 +567,7 @@ Content-Type: application/json
   "nodes": [
     {
       "id": "load",
-      "component": "fileio.LoadCSV",
+      "component": "dataio.LoadCSV",
       "ms": 960.04,
       "outputs": {"table": "DataFrame 2 行 × 2 列 ['a', 'b']\n   a  b\n0  1  2\n1  3  4"},
       "error": null
@@ -581,16 +589,16 @@ Content-Type: application/json
 ```json
 {
   "ok": false,
-  "errors": ["节点 load（fileio.LoadCSV）执行失败：[Errno 2] No such file or directory: 'missing.csv'"],
+  "errors": ["节点 load（dataio.LoadCSV）执行失败：[Errno 2] No such file or directory: 'missing.csv'"],
   "warnings": ["节点 load 是孤立节点（既没有输入也没有下游）"],
   "order": ["load"],
   "nodes": [
     {
       "id": "load",
-      "component": "fileio.LoadCSV",
+      "component": "dataio.LoadCSV",
       "ms": 0.0,
       "outputs": {},
-      "error": "节点 load（fileio.LoadCSV）执行失败：[Errno 2] No such file or directory: 'missing.csv'"
+      "error": "节点 load（dataio.LoadCSV）执行失败：[Errno 2] No such file or directory: 'missing.csv'"
     }
   ],
   "resources": {"pid": 45123, "cpu_ms": 50, "peak_rss_mb": 402.7}
@@ -617,6 +625,34 @@ Content-Type: application/json
 - 起子进程失败（解释器路径不对、项目目录已删等）同样是 `200` + `ok:false`：`errors` 形如「子进程启动失败：[Errno 2] 系统找不到指定的文件。（python.exe）」，`nodes` 为 `[]`、`resources` 为 `null`，不会回 500。
 - 所有 `/api/run` 响应都带 `resources` 键（值可为 `null`）；`resources` 是本次运行子进程的用量：`pid`、`cpu_ms`（user+kernel 毫秒，整数）、`peak_rss_mb`（峰值工作集 MB）。取不到时为 `null`；契约校验器会拒绝缺失该键的响应。**智能体一般不需要**，看 `nodes` 就够。
 - 同样只接受 `workflow` 对象（不是文件路径）；要跑已保存的 flow，先把文件读成对象再提交。
+
+### POST /api/publish
+
+把项目内的一张图与当前磁盘上的全局 / 项目插件打包，POST 到运行平台（`STUDIO_PLATFORM_URL`，默认 `http://127.0.0.1:8680`）。**发布成功只说明平台已受理**；图是否可用，要查平台的 `GET /api/graphs/{uuid}`。
+
+```http
+POST http://127.0.0.1:51234/api/publish
+Content-Type: application/json
+
+{"flow": "flows/demo.flow"}
+```
+
+成功（`200`）：
+
+```json
+{"ok": true, "errors": [], "uuid": "1dc67c93-f56f-46d4-80be-561c2a018deb", "status": "initializing"}
+```
+
+失败（业务失败，`200`）：
+
+```json
+{"ok": false, "errors": ["图文件不存在：flows/nope.flow"]}
+```
+
+- `flow` 是**项目内相对路径**；缺字段 / 非字符串：`400` + `{"ok":false,"errors":["请求体缺少 flow 字符串"]}`。
+- 打包内容：flow 原文件字节 + 按磁盘重扫的全局与项目目录插件（跳过符号链接 / junction / `__pycache__` / `.pyc`）；同名插件冲突、超过 20 MiB 会回 `ok:false`。
+- 平台地址环境变量 `STUDIO_PLATFORM_URL`（默认 `http://127.0.0.1:8680`，末尾 `/` 自动去掉）；连接失败 / 超时也回 `ok:false`，超时文案会说明「结果未知，重试前先确认」。
+- 平台的 zip 契约、初始化状态与执行接口见 [platform.md](platform.md)。
 
 ### POST /api/debug/start
 
@@ -700,8 +736,8 @@ std  v1.0  标准类型
   dir : <builtin>
   类型 : std_1.0@table  —— 表格数据（pandas.DataFrame）
   ...
-fileio  v1.0  数据读写
-  dir : <插件目录>/fileio
+dataio  v1.0  数据源
+  dir : <插件目录>/dataio
   组件 : LoadCSV  读取 CSV
          读取 CSV 文件并转成表格，可切换编码
          出 table: std@table
@@ -742,7 +778,7 @@ python -m engine run two_nodes.flow
 ```text
 [开始执行] 两节点：读取 CSV 后选列，2 个节点
 
-[load] fileio.LoadCSV  585.1 ms
+[load] dataio.LoadCSV  585.1 ms
   table -> DataFrame 2 行 × 2 列 ['a', 'b']
        a  b
     0  1  2
@@ -923,6 +959,7 @@ launcher
   POST /api/delete              {"path": "..."}
   POST /api/validate            {"workflow": {...}}
   POST /api/run                 {"workflow": {...}}
+  POST /api/publish             {"flow": "flows/demo.flow"}
   POST /api/debug/start         {"workflow": {...}}
   POST /api/debug/stop          {"session": "..."}
 

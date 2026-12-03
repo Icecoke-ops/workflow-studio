@@ -1,7 +1,9 @@
 """表格读写：CSV / JSON / Excel。"""
 
+from pathlib import Path
+
 from engine.api import expand_env
-from fileio.impl.base import ReadTable, TableIn
+from dataio.impl.base import ReadTable, TableIn
 
 
 def _path(desc):
@@ -10,6 +12,17 @@ def _path(desc):
 
 def _fail_write(path, exc):
     raise ValueError(f"写入失败：{path}：{exc}") from exc
+
+
+def _ensure_parent(path):
+    """写入前建好父目录：${workspace}/models/x.csv 这类子目录没人预建。"""
+    parent = Path(path).parent
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        blocked = getattr(exc, "filename", None) or parent
+        reason = getattr(exc, "strerror", None) or exc
+        raise ValueError(f"创建父目录失败：{parent}（{blocked}：{reason}）") from exc
 
 
 class LoadCSV(ReadTable):
@@ -157,6 +170,7 @@ class SaveCSV(TableIn):
         self.index = config["index"]
 
     def invoke(self, data):
+        _ensure_parent(self.path)
         try:
             data.to_csv(self.path, encoding=self.encoding, index=self.index)
         except (OSError, UnicodeError) as exc:
@@ -193,6 +207,7 @@ class SaveExcel(TableIn):
         self.index = config["index"]
 
     def invoke(self, data):
+        _ensure_parent(self.path)
         try:
             data.to_excel(self.path, sheet_name=self.sheet, index=self.index)
         except (OSError, UnicodeError) as exc:

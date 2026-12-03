@@ -467,7 +467,7 @@ def case_model_contract_satisfied():
 
 
 def case_end_to_end_demo():
-    """regression_demo：读 CSV → 切分 → SplitXY → 训练 → 预测 → 评估 → 存盘。
+    """regression_demo：读 CSV → 拆 X/Y → 切分 → 训练 → 预测 → 评估 → 存盘。
 
     ${workspace} 指向临时目录：n1 读那里的 data.csv，n7 往那里写 regression_out.csv，
     不往工程根目录落文件。
@@ -481,19 +481,19 @@ def case_end_to_end_demo():
         check(report.ok, f"示例工作流应校验通过：{report.errors}")
 
         results = run(report.workflow, registry)
-        model = results["n3"].outputs["model"]
+        model = results["n4"].outputs["model"]
         check(
             isinstance(model, PredictorModel),
             f"ml 模型应继承 PredictorModel：{type(model).__name__}",
         )
         predictions = results["n5"].outputs["predictions"]
         check(
-            "y_pred" in predictions.columns,
-            f"预测列应存在：{list(predictions.columns)}",
+            predictions.shape == (40, 1),
+            f"预测数组应为 40 行 1 列：{predictions.shape}",
         )
         metrics = results["n6"].outputs["metrics"].set_index("metric")["value"]
         r2 = float(metrics["r2"])
-        check(r2 > 0.95, f"R² = {r2:.4f} 应 > 0.95")
+        check(r2 > 0.95, f"R^2 = {r2:.4f} 应 > 0.95")
         check(
             (Path(tmp) / "regression_out.csv").is_file(),
             "SaveCSV 应把指标表写到 ${workspace} 下",

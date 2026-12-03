@@ -7,6 +7,7 @@
 import os
 import pickle
 import sys
+from pathlib import Path
 
 import engine
 from engine.api import Component, PredictorModel, expand_env
@@ -28,6 +29,17 @@ def _plugin():
     from ml.components import PLUGIN_NAME, PLUGIN_VERSION
 
     return PLUGIN_NAME, PLUGIN_VERSION
+
+
+def _ensure_parent(path):
+    """写入前建好父目录：${workspace}/models/linear.pkl 这类子目录没人预建。"""
+    parent = Path(path).parent
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        blocked = getattr(exc, "filename", None) or parent
+        reason = getattr(exc, "strerror", None) or exc
+        raise ValueError(f"创建父目录失败：{parent}（{blocked}：{reason}）") from exc
 
 
 class _Persist(Component):
@@ -68,6 +80,7 @@ class SaveModel(_Persist):
             "class": f"{type(model).__module__}.{type(model).__qualname__}",
             "model": model,
         }
+        _ensure_parent(self.path)
         try:
             joblib.dump(payload, self.path)
         except (OSError, UnicodeError) as exc:
