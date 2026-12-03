@@ -20,6 +20,10 @@ Thumbs.db
 *.log
 regression_out.csv
 
+# 运行平台的运行时目录：图定义与每张图的工作区数据都不进仓库
+wfplatform/data/
+wfplatform/workspace/
+
 # 内部协作文档（归属表、团队规则、本机环境）不进公开仓库
 .internal/
 AGENTS.md

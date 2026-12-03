@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>workflow-studio 运行平台</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <h1>运行平台</h1>
+    <span class="brand-sub">workflow-studio</span>
+  </div>
+  <p class="stats" id="stats" aria-live="polite"></p>
+  <div class="topbar-actions">
+    <button class="btn" id="refresh" type="button">刷新</button>
+    <button class="btn primary" id="submit" type="button">提交图</button>
+    <input id="zip" type="file" accept=".zip,application/zip" hidden>
+  </div>
+</header>
+
+<p class="notice" id="notice" role="status" hidden></p>
+
+<main class="wrap">
+  <p class="empty" id="loading">加载中…</p>
+
+  <section class="empty-card" id="empty" hidden>
+    <h2>还没有提交任何图</h2>
+    <p>把图目录（<code>flow.json</code> 与可选的 <code>plugins/</code>）打成 zip，用命令行提交：</p>
+    <pre class="code" id="curl-example"></pre>
+    <p class="hint">也可以点右上角「提交图」直接选 zip 文件。</p>
+  </section>
+
+  <ul class="graphs" id="graphs" hidden></ul>
+</main>
+
+<dialog class="detail" id="detail" aria-labelledby="detail-name">
+  <div class="detail-head">
+    <h2 id="detail-name">图详情</h2>
+    <button class="btn icon" id="detail-close" type="button" aria-label="关闭">×</button>
+  </div>
+
+  <div class="detail-meta">
+    <span class="badge" id="detail-status"></span>
+    <code class="uuid" id="detail-uuid"></code>
+    <span class="muted" id="detail-created"></span>
+  </div>
+
+  <p class="error-line" id="detail-error" hidden></p>
+
+  <div class="detail-actions">
+    <button class="btn primary" id="detail-run" type="button">执行</button>
+    <button class="btn" id="detail-copy" type="button">复制 UUID</button>
+  </div>
+
+  <section class="result" id="detail-result" hidden>
+    <div class="result-head">
+      <h3>执行结果</h3>
+      <span class="warn" id="result-truncated" hidden>结果已截断</span>
+    </div>
+    <p class="result-line" id="result-line"></p>
+    <ul class="errors" id="result-errors"></ul>
+    <ol class="nodes" id="result-nodes"></ol>
+    <details class="raw">
+      <summary id="result-raw-title">JSON</summary>
+      <pre class="code" id="result-json"></pre>
+    </details>
+  </section>
+
+  <p class="empty small" id="detail-idle">还没有执行过；点「执行」跑一次。</p>
+</dialog>
+
+</body>
+</html>
