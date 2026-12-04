@@ -314,6 +314,7 @@ Studio 是两层进程：
 | POST | `/api/delete` | `{"path"}` → `{"ok":true,"path","errors":[]}`；目录必须为空，项目根不可删 |
 | POST | `/api/validate` | 请求 `{"workflow":{...}}` → `{"ok":bool,"errors":[],"warnings":[],"order":[]}`；固定四字段，没有 `resources` |
 | POST | `/api/run` | 请求同上 → `{"ok":bool,"errors":[],"warnings":[],"order":[],"nodes":[{id,component,ms,outputs:{端口:preview},"error":null}],"resources":{"pid":int,"cpu_ms":int,"peak_rss_mb":float}\|null}` |
+| POST | `/api/publish` | 请求 `{"flow":"<项目内相对路径>"}` → `{"ok":true,"errors":[],"uuid","status"}`；缺字段 / 非字符串回 400，打包或平台失败回 200 + `ok:false`（原因进 `errors`） |
 | POST | `/api/debug/start` | 请求同上 → `{"ok":true,"session":"<id>","port":8801,"token":"<随机串>"}` |
 | POST | `/api/debug/stop` | 请求 `{"session":"<id>"}` → `{"ok":true}` |
 | GET | `/`、`/static/*` | 回 `studio/web/` 下的文件（`/` 回 `index.html`） |
@@ -330,6 +331,8 @@ stderr 尾部经脱敏，规则按顺序执行（顺序即语义）：① 已知
 
 插件加载：全局目录（引擎包同级 `plugins/`）始终参与；项目根下 `plugins/` 存在时作为项目插件一起加载。同名插件硬报错——`/api/project` 回 `ok:false`（错误消息不暴露宿主机路径）、`health` 的插件数归零，但文件接口照常可用；没有 `components.py` 的子目录只进 `skipped`（带 `source: "global"|"project"` 与原因），不报错。插件根下的**文件**（含 zip）不参与扫描。`/api/plugins`、`/api/project` 与 `health` 的插件计数是**项目服务启动时的快照**；`/api/run` / `/api/validate` 的子进程每次启动都重新扫盘（项目 `plugins/` 目录的存在性也在那时判断），改已有插件代码或新建 `plugins/<name>/` 都在下一次调用生效，不需要 restart——要看新插件的 schema 或更新 `skipped` / 计数才需要 restart。
 
+**发布到运行平台**：`POST /api/publish` 把项目内的一张图与磁盘上的全局 / 项目插件打包（根下 `flow.json` + `plugins/`；`flow.json` 用原文件字节，插件按目录重扫、不用启动快照，跳过符号链接 / junction / `__pycache__` / `.pyc`），POST 到 `STUDIO_PLATFORM_URL`（默认 `http://127.0.0.1:8680`，末尾 `/` 自动去掉）。图包上限 20 MiB；超限、同名插件冲突、平台连不上或平台回错都回 `200 + ok:false`。**成功只表示平台已受理**，图能否执行要看平台的 `GET /api/graphs/<uuid>`；平台接口与 zip 契约见 `docs/skill/references/platform.md`。
+
 路径规则：所有 `path` 都是**项目内相对路径**，拒绝 `..`、绝对路径、盘符、UNC，也拒绝经链接（junction / 符号链接）指到项目外。文本文件上限 1 MiB，含 NUL 判为 `binary`。
 
 错误口径：请求体不是 JSON 对象（解析失败、顶层不是对象、缺 `workflow`）回 400，未知路径回 404，请求体超过 16 MiB 回 413，响应体均为 `{"ok":false,"errors":[具体消息]}`。业务失败（校验不通过、执行期异常、文件操作失败）回 200 + `ok:false`，原因进 `errors`——`/api/run` 的执行期异常**不回 500**。`/api/stat` 缺 `path` 参数回 400，路径非法或越界回 200 + `ok:false`（与其他业务失败一致，此时不含 `path`/`kind`/`size`/`mtime_ns`）。服务端自身**载荷违反契约**（`ContractError`，我方 bug）回 500 + 字段级消息，原样给调用方；其余**意外异常**回 500 + `{"ok":false,"errors":["服务器内部错误"]}`，完整栈只写服务端日志，不把内部路径或异常原文暴露给前端。客户端中途断开直接静默，不写响应。
@@ -343,9 +346,9 @@ stderr 尾部经脱敏，规则按顺序执行（顺序即语义）：① 已知
 - `start`：把请求里的 `workflow` 原样写进系统临时目录的 JSON，`secrets` 随机 token，spawn `python -m engine run --hook hooks/http_debug -e workspace=<项目根> -e hook_port=0 -e hook_port_file=<临时目录>/debug_<session>.port -e hook_token=<token> <临时文件>`；**Studio 不自己挑端口**，只等钩子把 bind 时的实际端口写进那个文件（**超时 10 秒**，超时杀子进程、删临时文件、回 `ok:false`，并把子进程 stderr 尾部带进 `errors`）。子进程提前崩同样立刻失败，不等满超时。
   - 为什么不「先挑空闲端口再连一下」：端口在挑选和真正 bind 之间会被别人占走，而「连得上」无法区分自己的钩子和别人的监听——那会把别人的钩子当成就绪（已踩过，偶发 WebSocket 1000 关闭）。端口由 bind 分配、文件由钩子写完，窗口不存在。
 - **子进程 cwd = 项目根**，仓库根经 `PYTHONPATH` 注入（cwd 不再是仓库根，否则 `-m engine` 找不到）。`${workspace}` 显式传项目根，且排在其他 `-e` 之前，用户自己的覆盖仍然生效。
-- **插件必须原样透传**：项目根下有 `plugins/` 时追加 `--plugins-dir <项目根>/plugins`，与 Studio 主进程加载的是同一批插件目录；否则调试子进程看到的插件跟主进程不一致，那种差异以后极难查。`-e` 同样原样透传。（判断发生在项目服务启动时；启动后新建的插件目录要 restart 项目才进入调试子进程。）
+- **插件必须原样透传**：项目根下有 `plugins/` 时追加 `--plugins-dir <项目根>/plugins`，与 Studio 主进程加载的是同一批插件目录；否则调试子进程看到的插件跟主进程不一致，那种差异以后极难查。`-e` 同样原样透传。（插件根目录的**存在性**在项目服务启动时判断：启动后才新建 `plugins/` 根目录的，要 restart 项目才进入调试子进程；根目录已存在时，每次 `debug/start` 新起的子进程都会重扫内容，改代码 / 新增插件子目录重开调试即生效。）
 - **同一时刻只允许一个调试会话**；新 `start` 先按 `stop` 流程关掉旧的。
-- `stop`：先 `POST http://127.0.0.1:<port>/shutdown` 让它自己退，3 秒内没退就 `kill`；删临时文件。未知 `session` 回 `ok:false`。
+- `stop`：先 `POST http://127.0.0.1:<port>/shutdown` 让它自己退，等 3 秒；仍未退则终止（terminate），最多再等 3 秒后强杀；删临时文件。未知 `session` 回 `ok:false`。
 - 子进程的 stdout/stderr 由 Studio 接管，不混进 Studio 自己的输出；Studio 进程退出时关掉所有调试子进程。Windows 上调试子进程被放进 Job Object（父进程死掉即终止）；其它平台没有等价兜底，项目进程被 SIGTERM 时调试子进程可能残留——当前只在 Windows 实测。
 
 ### 6.4 绑定与认证
@@ -382,6 +385,7 @@ base: '/static/'      // 构建时生效，dev 用 '/'
 | 结构化结果落盘 | `python -m engine run <json> --json-out <path>`（`validate` 同） |
 | 宽容加载插件 | `python -m engine run <json> --lenient`（`validate` 同） |
 | 起 Web 服务 | `python -m studio`（落地页，默认 8765；项目进程由它拉起） |
+| 起运行平台 | `python -m wfplatform`（默认 8680；`list` / `submit` / `info` / `run` / `delete` 与接口见 `docs/skill/references/platform.md`） |
 | 构建前端 | `python tools/build_web.py` |
 | 冒烟 | `python tests/smoke.py` |
 | 全量测试 | `python tests/run_all.py` |

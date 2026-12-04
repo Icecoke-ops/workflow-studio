@@ -25,9 +25,10 @@
 | `plugins/ml/` | 机器学习回归：5 个回归模型、通用预测、模型保存与加载（8 个组件；依赖 numpy、scikit-learn、joblib） |
 | `plugins/eval/` | 评估：回归指标（1 个组件；依赖 pandas、scikit-learn） |
 | `studio/` | 本地 Web 后端（标准库 `ThreadingHTTPServer`）：落地页、项目服务、前端构建产物 |
+| `wfplatform/` | 运行平台：收图、常驻初始化、每图一个 worker（独立后端，不 import Studio） |
 | `hooks/` | 执行钩子：日志、调试服务。与 `plugins/` 同级，**不进引擎包**，可单独分发 |
 | `frontend/` | Vite + Vue 3 可视化编辑器源码 |
-| `tools/` | 构建前端 |
+| `tools/` | 构建前端；`check_agent_docs.py` 核对 skill 文档的接口覆盖与计数（`python tools/check_agent_docs.py`） |
 | `tests/` | 测试套件；`tests/fixtures/` 放示例工作流等夹具 |
 | `docs/` | 对外契约文档 |
 
@@ -127,12 +128,24 @@ python -m studio                   # 起落地页，默认 8765
 
 - 一个项目一个进程，可以同时开多个项目，各占一个浏览器标签页，互不干扰。
 - 项目目录下的 `plugins/` 是项目插件根，与引擎旁 `plugins/` 的全局插件一起加载；同名插件直接报错标出，没有 `components.py` 的子目录跳过并提示，根下的 zip 等文件直接忽略。
-- 插件代码改动不用重启：下一次校验 / 执行会起新进程、从磁盘重扫插件根，新组件直接可用；「重启项目」用于刷新插件 schema、`skipped` 与计数快照。例外是项目服务启动时就加载失败（同名冲突、schema 不合法）：validate / run 会直接回加载错误，先修好文件再重启。调试会话是长生命周期子进程，插件集合在启动调试时定格——要在调试里用改动后的插件，先重启项目再重开调试。「关闭项目」结束对应子进程，落地页不受影响。
+- 插件代码改动不用重启：下一次校验 / 执行会起新进程、从磁盘重扫插件根，新组件直接可用；「重启项目」用于刷新插件 schema、`skipped` 与计数快照。例外是项目服务启动时就加载失败（同名冲突、schema 不合法）：validate / run 会直接回加载错误，先修好文件再重启。调试会话本身是长生命周期子进程，但每次 `debug/start` 都会新起一个并重扫插件目录——改完插件重开调试即可；只有项目 `plugins/` 根目录本身是项目服务启动后才建的，才需要先重启项目。「关闭项目」结束对应子进程，落地页不受影响。
 - 落地页与项目服务都只绑 `127.0.0.1`，并拒绝非本机 `Host` 与跨源 POST：服务没有认证，能连上端口的人就能调 `/api/run`、读写项目文件，所以不提供局域网暴露。
 
 改完前端代码后重新执行 `python tools/build_web.py` 即可，刷新页面生效。
 
 调试面板直连 `hooks/http_debug` 钩子，它依赖 `websockets`（已列在 `requirements.txt` 里）。没装的话 Studio 照样能起，但一开调试钩子会拒绝启动，错误文案会带当前版本与安装命令。调试用的是第三个独立进程，cwd 与 `/api/run` 一致，都是项目根。
+
+## 发布与运行平台
+
+Studio 顶栏的「发布」把当前图与插件打包提交给独立的运行平台（`wfplatform`，与 Studio 零 import、零依赖，只通过 HTTP 对接）：
+
+```bash
+python -m wfplatform        # 启动平台，默认 http://127.0.0.1:8680
+```
+
+- 发布成功只表示平台已受理；图能否执行要看 `GET http://127.0.0.1:8680/api/graphs/<uuid>` 的 `status`（`ready` 才可执行）。
+- 每张图一个独立工作区 `<PLATFORM_WORKSPACE_DIR>/<uuid>/`（默认 `wfplatform/workspace/<uuid>/`），图里用 `${workspace}` 读写；删图时数据一起删。
+- 接口、`list` / `submit` / `info` / `run` / `delete` 子命令、zip 契约与结果上限见 [`docs/skill/references/platform.md`](docs/skill/references/platform.md)。
 
 ## 工作流长什么样
 

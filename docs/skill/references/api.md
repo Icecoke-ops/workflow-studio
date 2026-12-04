@@ -2,7 +2,7 @@
 
 > 本文只覆盖 Studio（launcher + 项目服务）、engine CLI 与调试 WebSocket。发布后的图由独立的运行平台托管，接口见 [platform.md](platform.md)。
 
-> **定位**：本文是底层 HTTP 参考，日常操作一律用本包 `scripts/` 里的命令；只有脚本没覆盖的路由（目前 `/api/debug/start`、`/api/debug/stop`、launcher 的 `/api/fs/dirs`）才需要看这里手写请求。
+> **定位**：本文是底层 HTTP 参考，日常操作一律用本包 `scripts/` 里的命令；只有脚本没覆盖的路由（目前 `/api/debug/start`、`/api/debug/stop`、`/api/publish`（Studio 顶栏触发，智能体一般不需要自己调）、launcher 的 `/api/fs/dirs`）才需要看这里手写请求。
 > **读这份文件的时机**：需要某个接口的字段级细节、状态码、底层协议，或排查脚本报错对应的 HTTP 行为时。
 
 本文所有请求都真起服务跑过，响应为准。**端口、pid、耗时、token、session 每次运行都不同**，文中已换成中性示例值（`D:\work\demo`、`51234`、`4321`）；字段名、层级、类型与真实响应一致。`engine` / 插件版本号随发版变化。
@@ -269,7 +269,7 @@ GET http://127.0.0.1:51234/api/plugins
         {"id": "std_1.0@number", "desc": "数值（int 或 float）"},
         {"id": "std_1.0@string", "desc": "字符串"},
         {"id": "std_1.0@boolean", "desc": "布尔值"},
-        {"id": "std_1.0@model", "desc": "预测模型，载体必须继承 PredictorModel 并实现 predict(x)"}
+        {"id": "std_1.0@model", "desc": "预测模型，载体必须继承 PredictorModel 并实现 predict(x)，输入二维 numpy 数组（std_1.0@array）"}
       ],
       "components": []
     },
@@ -911,7 +911,7 @@ ws://127.0.0.1:<port>/?token=<token>
   - `fresh`：跑过且结果有效。
   - `stale`：跑过，但上游重跑过，结果已过期；`continue` 会重跑它。
   - `failed`：节点执行失败，同时该节点的 `nodes[].error` 非空。
-- `inspect` 只把上游状态为 `fresh` 或 `stale` 的值当作可用输入。
+- `inspect` 只从 `execution.values` 取值、不看节点状态：有值就显示，可能包含失败节点上一次的输出。
 - 节点 `outputs` 与 `/api/run` 的 `outputs` 同源，都是预览字符串。
 - `current`：正在跑或即将跑的节点 id，空闲为 `null`。
 

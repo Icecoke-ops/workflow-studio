@@ -215,7 +215,7 @@ COMPONENTS = [Echo]
 | `SaveModel` 保存模型 | `model`（model）→ `model` | `path`（必填） |
 | `LoadModel` 加载模型 | — → `model`（model） | `path`（必填） |
 
-模型文件与插件版本、模型类绑定：版本或类不匹配时 `LoadModel` 直接报错。反序列化会执行文件里的代码，只加载可信来源的文件。
+模型文件与插件版本、模型类绑定：插件版本或模型类不匹配时 `LoadModel` 直接报错；引擎版本不匹配只在 stderr 警告、照常加载（引擎版本只影响行为兼容，不影响 pickle 能否读）。反序列化会执行文件里的代码，只加载可信来源的文件。
 
 ### 6.6 eval「评估」
 

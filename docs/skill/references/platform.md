@@ -45,13 +45,13 @@ python -m wfplatform delete <uuid>
 | `pending` | 已落盘，还没初始化 | 自动触发初始化，等它完成再跑 |
 | `initializing` | 后台正在加载插件、建节点实例 | 等初始化完成再跑 |
 | `ready` | 可执行 | 复用常驻 worker 执行 |
-| `error` | 初始化失败，或 worker 崩溃/超时 | 回 `409`，先 `POST /init` 重试 |
+| `error` | 初始化失败，或 worker 崩溃 / 执行超时 / 结果序列化失败 | 回 `409`，先 `POST /init` 重试 |
 
 - **提交后可以直接 `run`**，不必先轮询：`run` 内部会等初始化。
 - `init` 一次建好全部节点实例并常驻；后续 `run` 复用实例（模型、连接等不用每次重载）。
 - 同一张图的 `run` 串行（平台内一把锁排队）；不同图各自一个 worker，可并行。
 - 平台进程重启后，所有图恢复为 `pending`（持久化的 `meta.json` 只存 `pending`），首次 `run` / `init` 再初始化；`error`、`last_result` 只保留在当前平台进程内，重启后清空。
-- **执行期失败不会把图置 `error`**：节点报错回 `200 + ok:false`，图仍 `ready`，`last_result.ok=false`。只有初始化失败、worker 崩溃、执行超时才是 `error`。
+- **执行期失败不会把图置 `error`**：节点报错回 `200 + ok:false`，图仍 `ready`，`last_result.ok=false`。只有初始化失败、worker 崩溃、执行超时、结果序列化失败（如输出对象的 `__repr__` 抛异常，本次 `run` 回 `409`）才是 `error`。
 
 ## 3. HTTP API
 
