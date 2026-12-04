@@ -544,3 +544,66 @@ WebSocket 服务，Studio 的调试器直连。引擎启动后**不自动跑任�
 ### 9.7 版本边界
 
 v1 一个钩子、无断点（"继续"就是跑到结束）、调试期间改图结构不生效：会话在启动时对工作流取快照，调试中改动画布不影响当前会话（新加的节点回 `节点 n1 不存在`；`inspect` 对快照外的 id 回 `未知节点：n1`），要重新开始调试才按新结构跑。多钩子串联留到输入输出结构能保证一致时再做。
+
+### 9.8 官方钩子：`hooks/run_log/`
+
+把**每一轮运行写成一个文件**（`<run_log_dir>/<run_id>.json`，记录格式见 §10）。与 `result_file` 同风格：`install(ctx)` 注册、环境变量从 `-e` 来、`install` 阶段就检查配置——配错立刻报错退出，不开跑。
+
+| 变量 | 必需 | 含义 |
+|---|---|---|
+| `run_log_dir` | 是 | 记录目录，不存在则创建。`install` 阶段检查：目录建不出来或不可写 → 报错退出 |
+| `run_log_label` | 否 | 人类标签（运行平台传图的 name），写进 `label` |
+| `run_log_source` | 否 | 工作流来源（运行平台传 `flow.json` 路径），写进 `source`。`workflow_loaded` 的 `path` 在「从对象加载」时是空串，故单独给 |
+| `run_log_max_chars` | 否 | 单个端口预览上限，默认 8192 |
+
+用到的事件：`workflow_loaded`（只读留原始 `workflow`，用来算末端节点，不写回）、`env_ready`（只读留合并后的 `env`，脱敏后入档）、以及 `serve(execution)`（见 §9.1）——**用它驱动整轮**：先 `execution.run_all()`，再在 `finally` 里写记录。
+
+为什么用 `serve` 而不是 `run_end`：`run_once` **不发** `run_end`（§9.3），而常驻调用方（如运行平台）走的是「`prepare` 一次、`run_once` 多轮」的路子，拿不到 `run_end`；用 `serve` 则**引擎零改动**，将来调用方改走 `execute()` 时两条路也都通。
+
+**硬约束**（违反会导致运行被中止或结果被污染）：
+
+1. **钩子自己吞异常，绝不外抛。** §9.2 的规矩是「回调抛异常 = 中止整个运行」，所以写记录的任何失败（磁盘满、编码错、序列化炸）一律：往 stderr 打一行警告、放弃本次记录、**不抛**。反过来，`execution.run_all()` 抛出的运行期异常**必须原样上抛**——那是运行结果，不是日志故障。
+2. **只读 `execution`**：不碰 `values` / `results` / `status` / `errors`，不改运行结果。
+3. **一次运行一个文件，原子写**（同目录临时文件 + `os.replace`）：不追加、不重写别人的文件、不合并。为什么不做单文件追加：同一张图**可能同时存在多个 worker 进程**（每次 init 会起新进程，`python -m wfplatform run` 也会另起一个跑同一张图），两个进程 append 同一文件会丢行；一次一个文件则天然无竞态。保留与清理是读取方的事。
+4. **`duration_ms` 自己测**：`execution.duration_ms` 在 `serve` 返回之后才填，记录里的耗时由钩子在 `serve` 内用 `perf_counter()` 计。
+5. **不能与 `http_debug` 同时用**（§9.1 的 v1 只有一个 `--hook`）；需要交互调试的会话不要挂 `run_log`。
+
+---
+
+## 10. 运行记录格式（v1）
+
+一次运行一个文件：文件名 `<run_id>.json`，内容是下面这一个 JSON 对象（UTF-8，键序不承诺）。写者按本节写，读取方按本节读，**双方除此之外不共享任何东西**（写者不 import 读取方，读取方不 import 写者）。
+
+```json
+{"v":1,"run_id":"20261204-153012-a1b2c3","status":"ok",
+ "started_at":"2026-12-04T15:30:12.345+08:00","duration_ms":8421.7,
+ "label":"日报生成","source":"<home>/proj/flow.json",
+ "input":{"env":{"workspace":"<path>","MODE":"daily"}},
+ "output":{"n7":{"table":"DataFrame shape=(200, 5), columns=[date, sales, ...]"}},
+ "errors":{},"error":null,"truncated":false}
+```
+
+| 键 | 类型 | 含义 |
+|---|---|---|
+| `v` | int | 记录格式版本，当前 **1**。读取方遇到不认识的版本只显示「记录来自更新的版本」，不崩 |
+| `run_id` | str | 引擎的 `Execution.run_id` |
+| `status` | `"ok"` \| `"failed"` | 与 §9.4 的 `run_end` 判据相同：本轮有异常 **或** `execution.errors` 非空即 `failed` |
+| `started_at` | str | 带时区的 ISO 8601，取自 `execution.started_at` |
+| `duration_ms` | float | 整轮耗时，钩子自测 |
+| `label` | str \| null | 来自 `run_log_label` |
+| `source` | str \| null | 来自 `run_log_source`，都没有则 `null` |
+| `input.env` | object | 合并后的运行环境（工作流 `env` + `-e`），**已脱敏** |
+| `output` | object | **末端节点**（出度为 0 的节点，按拓扑序）的 `端口 → 预览`；无值的端口不出现。预览用 `engine.preview.preview()`，与 `result_file` 同口径 |
+| `errors` | object | `节点 id → 失败原因`，取自 `execution.errors`。**不记节点入参出参**（运行级日志与节点级日志是两件事，后者不做） |
+| `error` | str \| null | 本轮被异常打断的原因；初始化阶段就失败时是初始化错误原文，此时 `output` 为空、其余字段能填就填 |
+| `truncated` | bool | 记录被截断过即 `true` |
+
+**脱敏**：`input.env` 中键名命中 `(?i)token|secret|password|passwd|credential|api_key|apikey|access_key` 的值一律替换为 `"<redacted>"`，其余原样。**不做路径脱敏**：记录是本机文件，只在 127.0.0.1 上流转；写者也**不许**为了复用脱敏去 import 别的模块。
+
+**截断**：单端口预览超 `run_log_max_chars`（默认 8192）→ 截断并在末尾加 `…(截断)`，置 `truncated=true`；整条记录序列化后超 256 KiB → 先把 `output` 的预览正文替换为 `"<过长，已省略>"`（保留端口名），再不行则本条不写并往 stderr 打一行警告。
+
+**脱敏的两个位置**：`input.env` 的密钥类键由**写者**在落盘前脱敏（见上）；**路径脱敏是读取方的事**——落盘文件在本机，可以留绝对路径，但读取方把它吐给 HTTP/界面之前**必须**按 `AGENTS.md` 的红线替换成 `<project>` / `<home>` / `<path>` 这类占位符（运行平台已在 `wfplatform/worker.py` 的 `scrub()` 里有现成规则）。
+
+**保留**：写者不管，读取方负责。约定为「保留最近 90 天、且每张图最多 5000 条」——读取方按 `started_at` **删整份文件**，不许重写任何仍在被写入的文件。
+
+---
