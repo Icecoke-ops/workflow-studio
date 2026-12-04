@@ -61,11 +61,18 @@ class QueryTable(Component):
             except Exception as exc:
                 raise ValueError(f"开启 {db.label} 只读事务失败：{exc}") from exc
             try:
-                cursor.execute(self.sql)
-                columns = [item[0] for item in cursor.description or []]
-                rows = cursor.fetchall()
-            except Exception as exc:
-                raise ValueError(f"查询 {db.label} 失败：{exc}") from exc
+                try:
+                    result = cursor.execute(self.sql)
+                except Exception as exc:
+                    raise ValueError(f"查询 {db.label} 失败：{exc}") from exc
+                description = cursor.description
+                if description is None or result is False:
+                    raise ValueError("该语句没有返回结果集")
+                try:
+                    columns = [item[0] for item in description]
+                    rows = cursor.fetchall()
+                except Exception as exc:
+                    raise ValueError(f"查询 {db.label} 失败：{exc}") from exc
             finally:
                 db.end_read_only()
         finally:
@@ -73,6 +80,13 @@ class QueryTable(Component):
                 cursor.close()
             except Exception:
                 pass
+        if rows and not isinstance(rows[0], tuple):
+            rows = [tuple(row) for row in rows]
+        if rows and len(rows[0]) != len(columns):
+            raise ValueError(
+                f"查询结果的列名数量（{len(columns)}）与数据列数（{len(rows[0])}）不一致；"
+                "请检查 SQL 或驱动版本"
+            )
         duplicates = sorted({name for name in columns if columns.count(name) > 1})
         if duplicates:
             raise ValueError(
