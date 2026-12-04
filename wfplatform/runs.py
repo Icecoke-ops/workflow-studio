@@ -57,13 +57,17 @@ def read_all(directory):
     return _records(directory)
 
 
-def summaries(directory, limit, before=None):
+def summaries(directory, limit, before=None, scrub=None):
     """运行摘要，新到旧，每条只有 :data:`SUMMARY_KEYS` 五个字段。
 
     ``limit`` 是非负整数（``None`` 表示不限）；``before`` 给 ``run_id`` 时从那条
     之后（更旧的一侧）开始取，用于翻页，该 ``run_id`` 不存在就当作从头取。
     缺 ``started_at`` 的记录排最后（与 server 侧现口径一致）。返回前已按本模块
     口径脱敏。
+
+    ``scrub`` 可选：一个 ``(text) -> text`` 的脱敏函数，给了就用它替本模块默认
+    的 ``worker.scrub(text, None)``（``platform.server`` 用它把自己的图目录 / 工作区
+    前缀一并抹成相对路径）。
     """
     # 升序键把「没有 started_at」当最旧，倒过来就是「最旧的在最后」。
     records = list(reversed(_records(directory)))
@@ -75,16 +79,17 @@ def summaries(directory, limit, before=None):
     if limit is not None:
         records = records[: max(int(limit), 0)]
     return [
-        _redact({k: record.get(k) for k in SUMMARY_KEYS}) for record in records
+        _redact({k: record.get(k) for k in SUMMARY_KEYS}, scrub)
+        for record in records
     ]
 
 
-def find(directory, run_id):
+def find(directory, run_id, scrub=None):
     """一条完整记录（已脱敏）；没有或 ``run_id`` 不合形（含路径分隔符）返回 ``None``。"""
     if not isinstance(run_id, str) or _RUN_ID.match(run_id) is None:
         return None
     record = _load(Path(directory) / f"{run_id}.json")
-    return None if record is None else _redact(record)
+    return None if record is None else _redact(record, scrub)
 
 
 def trim(
@@ -192,14 +197,18 @@ def _order_key(record):
     return _key(_stamp(record), record)
 
 
-def _redact(value):
-    """读出口脱敏：字符串一律过 ``worker.scrub``，字典/列表逐项递归，键名不动。"""
+def _redact(value, scrub=None):
+    """读出口脱敏：字符串一律过 ``worker.scrub``，字典/列表逐项递归，键名不动。
+
+    ``scrub`` 给了就用调用方的脱敏函数（例如带图目录 / 工作区前缀的 server 版），
+    否则用本模块默认口径。
+    """
     if isinstance(value, str):
-        return _scrub(value)
+        return (scrub or _scrub)(value)
     if isinstance(value, dict):
-        return {key: _redact(item) for key, item in value.items()}
+        return {key: _redact(item, scrub) for key, item in value.items()}
     if isinstance(value, list):
-        return [_redact(item) for item in value]
+        return [_redact(item, scrub) for item in value]
     return value
 
 

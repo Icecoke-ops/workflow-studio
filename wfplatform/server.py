@@ -2,21 +2,21 @@
 
 所有错误统一返回 ``{"ok": false, "error": "..."}``，文案不带宿主机路径。
 同一张图的 run 由 manager 的锁串行排队，HTTP 并发不会绕过它。
-运行记录与图定义是只读派生数据：``runs`` 读 ``config.RUNS_DIR/<uuid>/<run_id>.json``，
+运行记录与图定义是只读派生数据：运行记录经 ``wfplatform.runs`` 读
+``<RUNS_DIR>/<uuid>/<run_id>.json``（目录/排序/游标都在那里），
 ``flow`` 直接回磁盘上的 flow.json，都不碰 manager 的状态；两者都在读出口脱敏。
 """
 
 import json
 import mimetypes
 import os
-import re
 import sys
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import config
+from . import config, runs
 from .manager import ManagerError, NotFound
 from .store import FLOW, normalize_uuid
 from .worker import scrub
@@ -26,7 +26,6 @@ JSON_TYPE = "application/json; charset=utf-8"
 _MAX_BODY_CHUNK = 1 << 20
 _RUNS_LIMIT_DEFAULT = 50
 _RUNS_LIMIT_MAX = 200
-_RUN_ID_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 class PlatformServer(ThreadingHTTPServer):
@@ -208,7 +207,12 @@ class PlatformHandler(BaseHTTPRequestHandler):
 
     # -- 运行记录（只读派生数据，与图本身分开） --------------------------
     def _list_runs(self, graph_uuid):
-        """新到旧；文件缺失即空数组，坏文件跳过，不因为一条坏记录 500。"""
+        """新到旧；目录不存在即空数组，坏文件跳过，不因为一条坏记录 500。
+
+        排序、游标、摘要字段都在 :mod:`wfplatform.runs`（与 manager 的 retention
+        共用同一个读取口径）；这里只负责 limit 参数、图是否存在，以及把图目录 /
+        工作区前缀一并抹成相对路径的读出口脱敏。
+        """
         if not self._require_graph(graph_uuid):
             return
         query = parse_qs(urlsplit(self.path).query)
@@ -216,28 +220,36 @@ class PlatformHandler(BaseHTTPRequestHandler):
         if limit is None:
             return self._reject(400, "limit 必须是正整数")
         before = (query.get("before") or [""])[0]
-        records = _read_runs(graph_uuid)
-        records.sort(key=_started_at, reverse=True)
-        if before:
-            for index, record in enumerate(records):
-                if record.get("run_id") == before:
-                    records = records[index + 1 :]
-                    break
+        directory = _runs_dir(graph_uuid)
+        if directory is None:
+            return self._json(200, [])
         base_dir, workspace = _run_roots(self.server.manager, graph_uuid)
-        summaries = [_run_summary(record) for record in records[:limit]]
-        self._json(200, [_scrub_run(item, base_dir, workspace) for item in summaries])
+        self._json(
+            200,
+            runs.summaries(
+                directory,
+                limit,
+                before,
+                scrub=lambda text: scrub(text, base_dir, workspace),
+            ),
+        )
 
     def _get_run(self, graph_uuid, run_id):
+        """单条完整记录；未知、坏文件、``run_id`` 不合形一律 404。"""
         if not self._require_graph(graph_uuid):
             return
         record = None
         directory = _runs_dir(graph_uuid)
-        if directory is not None and _run_id_ok(run_id):
-            record = _read_run_file(directory / f"{run_id}.json")
+        if directory is not None:
+            base_dir, workspace = _run_roots(self.server.manager, graph_uuid)
+            record = runs.find(
+                directory,
+                run_id,
+                scrub=lambda text: scrub(text, base_dir, workspace),
+            )
         if record is None:
             return self._reject(404, "没有这条运行记录")
-        base_dir, workspace = _run_roots(self.server.manager, graph_uuid)
-        self._json(200, _scrub_run(record, base_dir, workspace))
+        self._json(200, record)
 
     def _clear_runs(self, graph_uuid):
         """清空该图的运行记录：只删记录文件，目录与图都留着。"""
@@ -338,87 +350,18 @@ class PlatformHandler(BaseHTTPRequestHandler):
 
 
 def _runs_dir(graph_uuid):
-    """该图的运行记录目录 ``<RUNS_DIR>/<uuid>/<run_id>.json``；UUID 不合法返回 None。"""
+    """该图的运行记录目录 ``<RUNS_DIR>/<uuid>``；UUID 不合法返回 None。
+
+    路径只由 :func:`wfplatform.runs.dir_for` 算（与 manager 的 retention 同一处），
+    这里不重复拼目录。
+    """
     key = normalize_uuid(graph_uuid)
-    return None if key is None else config.RUNS_DIR / key
-
-
-def _run_id_ok(run_id):
-    """run_id 直接拼文件名，先挡住分隔符、``..`` 与怪字符（路径穿越）。"""
-    return (
-        isinstance(run_id, str)
-        and 0 < len(run_id) <= 200
-        and run_id not in (".", "..")
-        and _RUN_ID_OK.match(run_id) is not None
-    )
-
-
-def _read_run_file(path):
-    """读一个 ``<run_id>.json``；不存在、不是 UTF-8 JSON 或不是对象时返回 None。"""
-    try:
-        data = path.read_bytes()
-    except OSError:
-        return None
-    try:
-        record = json.loads(data.decode("utf-8-sig"))
-    except ValueError:  # 含 UnicodeDecodeError
-        return None
-    return record if isinstance(record, dict) else None
-
-
-def _read_runs(graph_uuid):
-    """遍历该图的运行记录目录；目录不存在返回 []，单个坏文件跳过。"""
-    directory = _runs_dir(graph_uuid)
-    if directory is None:
-        return []
-    try:
-        paths = sorted(directory.glob("*.json"))  # 按文件名先排，同 started_at 时顺序稳定
-    except OSError:
-        return []
-    records = []
-    for path in paths:
-        record = _read_run_file(path)
-        if record is not None:
-            records.append(record)
-    return records
+    return None if key is None else runs.dir_for(key)
 
 
 def _run_roots(manager, graph_uuid):
     """读出口脱敏用的两个前缀：图目录与工作区（与 manager 出口兜底同源）。"""
     return manager.store.graph_dir(graph_uuid), manager.store.workspace_dir(graph_uuid)
-
-
-def _scrub_run(value, base_dir, workspace_dir):
-    """读出口脱敏：记录里每个字符串都过一遍 scrub，键名不动。
-
-    落盘文件不脱敏（本机文件）；只有这里出去的报文不许带宿主机绝对路径。
-    """
-    if isinstance(value, str):
-        return scrub(value, base_dir, workspace_dir)
-    if isinstance(value, dict):
-        return {
-            key: _scrub_run(item, base_dir, workspace_dir)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_scrub_run(item, base_dir, workspace_dir) for item in value]
-    return value
-
-
-def _started_at(record):
-    """按 started_at 排序的键；缺失或不是字符串时排到最后。"""
-    value = record.get("started_at")
-    return value if isinstance(value, str) else ""
-
-
-def _run_summary(record):
-    return {
-        "run_id": record.get("run_id"),
-        "status": record.get("status"),
-        "started_at": record.get("started_at"),
-        "duration_ms": record.get("duration_ms"),
-        "label": record.get("label"),
-    }
 
 
 def _run_limit(value):
