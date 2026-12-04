@@ -6,7 +6,10 @@
 契约要点（本轮已改口径，别按旧版写）：
 - 环境变量是 ``run_log_dir``，一轮运行 = 一个 ``<run_id>.json`` 文件，原子写，不追加；
 - 记录是一行的 JSON 对象（§10 字段表），``v`` 为 1；
-- 落盘不做路径脱敏（脱敏是读出口的事），只按键名脱敏 ``input.env``。
+- 落盘不做路径脱敏（脱敏是读出口的事），只按键名脱敏 ``input.env``；
+- **v1 边界**：校验/初始化阶段就失败的那一轮**不产生记录**（§10），记录只在真有运行时有；
+- ``run_log_max_chars`` 默认跟 ``engine.preview.MAX_CHARS``（600）一致，只能往小调，
+  所以截断用例必须把值设到 600 以下。
 
 直接运行：python tests/test_run_log.py
 
@@ -30,7 +33,7 @@ for _entry in (str(ROOT), str(Path(__file__).resolve().parent)):
         sys.path.insert(0, _entry)
 
 from engine import preview as preview_mod
-from engine.errors import ExecutionError, HookError
+from engine.errors import ExecutionError, HookError, ValidationFailed
 from engine.registry import Registry
 from engine.runner import execute, prepare, run_once, run as run_without_hook
 from engine.workflow import validate
@@ -233,6 +236,29 @@ class Saboteur(Component):
         return {"value": "sabotaged"}
 
 
+class BoomInit(Component):
+    name = "BoomInit"
+    title = "初始化就炸"
+
+    @staticmethod
+    def config_schema():
+        return {}
+
+    @staticmethod
+    def input_schema():
+        return {}
+
+    @staticmethod
+    def output_schema():
+        return {"value": {"type": "num"}}
+
+    def __init__(self, config):
+        raise RuntimeError("BOOM-INIT 初始化就炸了")
+
+    def invoke(self):
+        return {"value": "unreachable"}
+
+
 class Boom(Component):
     name = "Boom"
     title = "必炸"
@@ -256,7 +282,7 @@ class Boom(Component):
         raise RuntimeError("BOOM-SENTINEL 节点炸了")
 
 
-COMPONENTS = [Echo, Chain, LongText, Marker, Saboteur, Boom]
+COMPONENTS = [Echo, Chain, LongText, Marker, Saboteur, Boom, BoomInit]
 '''
 
 _TEMP_DIR = None
@@ -847,13 +873,59 @@ def case_hook_does_not_import_reader():
             )
 
 
-def case_init_failure_record_needs_ruling():
-    """§10 末行「初始化阶段就失败」的记录：与 §9.8「用 serve 驱动整轮」冲突，等裁定。"""
-    skip(
-        "等 flow-master 裁定：§10 末行要求「初始化阶段就失败时 error 是初始化错误原文、"
-        "output 为空」，但 §9.8 说本轮由 serve(execution) 驱动整轮——初始化失败时 serve "
-        "根本不会被调用，钩子写不出记录。要么契约删掉这句，要么 §9.8 补一条写记录时机"
-    )
+def case_validation_failure_writes_no_record():
+    """v1 边界（§10）：校验阶段就失败的一轮不产生记录，错误照常上抛。"""
+    with tempfile.TemporaryDirectory(prefix="run_log_badflow_") as tmp, env_guard():
+        hook = hook_path()
+        work, logs = _case_dir(tmp)
+        nodes = [
+            {
+                "id": "n1",
+                "plugin": "不存在的插件",
+                "component": "Missing",
+                "config": {},
+                "inputs": {},
+            }
+        ]
+        path = _write(work, _flow(nodes))
+        expect_raises(
+            ValidationFailed,
+            lambda: execute(
+                get_registry(),
+                str(path),
+                cli_env={"run_log_dir": str(logs)},
+                hook=hook,
+            ),
+        )
+        check(
+            _files(logs) == [],
+            f"§10 v1：校验阶段失败不产生记录，实际写了 {_files(logs)}",
+        )
+
+
+def case_init_failure_writes_no_record():
+    """v1 边界（§10）：节点实例化就失败的一轮不产生记录，错误照常上抛。"""
+    with tempfile.TemporaryDirectory(prefix="run_log_badinit_") as tmp, env_guard():
+        hook = hook_path()
+        work, logs = _case_dir(tmp)
+        path = _write(work, _flow([node("n1", "rlg", "BoomInit")]))
+        exc = expect_raises(
+            ExecutionError,
+            lambda: execute(
+                get_registry(),
+                str(path),
+                cli_env={"run_log_dir": str(logs)},
+                hook=hook,
+            ),
+        )
+        check(
+            "BOOM-INIT" in str(exc),
+            f"初始化失败的原文应原样上抛：{str(exc)!r}",
+        )
+        check(
+            _files(logs) == [],
+            f"§10 v1：初始化阶段失败不产生记录，实际写了 {_files(logs)}",
+        )
 
 
 CASES = [
@@ -871,7 +943,8 @@ CASES = [
     ("prepare + run_once 两轮：两个文件、各自完整、互不覆盖", case_two_runs_two_files),
     ("原子写不留临时文件", case_no_temp_files_left),
     ("写者不 import 读取方（platform / studio）", case_hook_does_not_import_reader),
-    ("初始化阶段失败的记录口径（等裁定）", case_init_failure_record_needs_ruling),
+    ("校验阶段失败不产生记录（v1 边界）", case_validation_failure_writes_no_record),
+    ("初始化阶段失败不产生记录（v1 边界）", case_init_failure_writes_no_record),
 ]
 
 
