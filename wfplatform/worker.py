@@ -8,6 +8,10 @@
 
 stdout 专用于协议：启动后把 ``sys.stdout`` 指向 stderr，插件自己的 print
 不会污染协议。父侧对超时、进程死亡、协议垃圾一律显式报错。
+
+钩子变量走命令行 ``-e 键=值``（与引擎 CLI 同形）：``run_log_dir`` / ``run_log_label``
+/ ``run_log_source`` 只在平台真挂了钩子时传，子进程按引擎的 ``-e`` 语义把它们
+并入运行环境（因此也会出现在记录的 ``input.env`` 里，与命令行调引擎一致）。
 """
 
 import ctypes
@@ -185,16 +189,40 @@ def _read_flow(base_dir):
         raise _InitError(f"flow.json 不是合法 JSON：{exc}") from exc
 
 
-def _load(base_dir, workspace):
-    """只加载包内 plugins/，建好全部节点实例并常驻；工作区注入 ${workspace}。"""
+def run_log_hook_path():
+    """可用的运行记录钩子路径；没配（关日志）或磁盘上不存在时返回 ``None``。
+
+    父侧的 :meth:`Worker.run_log_args` 与子侧的 :func:`_load` 用同一个判据，
+    保证「平台没挂上钩子」时一个 ``-e`` 也不传，行为与没有运行记录的今天一致。
+    """
+    path = config.RUN_LOG_HOOK
+    if path is None:
+        return None
+    path = Path(path)
+    return path if path.exists() else None
+
+
+def _load(base_dir, workspace, extra_env=None):
+    """只加载包内 plugins/，建好全部节点实例并常驻；工作区注入 ${workspace}。
+
+    ``extra_env`` 是父进程用 ``-e 键=值`` 传进来的钩子变量。只有父进程真的给了
+    ``run_log_dir``（即 ``Worker.runs_dir`` 不是 ``None``）且钩子路径存在时才挂
+    ``run_log``——否则 ``hook_path=None``，走的就是不挂钩子的那条路。
+    """
     raw = _read_flow(base_dir)
     plugins_dir = base_dir / "plugins"
-    cli_env = {"workspace": str(workspace)} if workspace is not None else None
+    cli_env = {}
+    if workspace is not None:
+        cli_env["workspace"] = str(workspace)
+    cli_env.update(extra_env or {})
+    hook_path = run_log_hook_path() if "run_log_dir" in cli_env else None
     try:
         registry = (
             Registry().load(plugins_dir) if plugins_dir.is_dir() else Registry().load()
         )
-        return runner.prepare(registry, raw, cli_env=cli_env)
+        return runner.prepare(
+            registry, raw, cli_env=cli_env or None, hook_path=hook_path
+        )
     except ValidationFailed as exc:
         raise _InitError(
             "工作流校验未通过：" + "；".join(exc.report.errors)
@@ -235,9 +263,36 @@ def _run(protocol, execution, run_id, base_dir, workspace):
     _send(protocol, {"event": "result", "id": run_id, "result": payload})
 
 
-def main():
+def _cli_env(argv):
+    """解析 ``-e 键=值``：平台用与引擎 CLI 同形的 ``-e`` 把钩子变量传给子进程。
+
+    写错了就报错退出，不静默忽略——静默忽略的后果是「日志开着却不写」这种
+    很难查的怪现象。
+    """
+    values = {}
+    index = 0
+    while index < len(argv):
+        if argv[index] != "-e":
+            raise ValueError(f"未知参数：{argv[index]}")
+        index += 1
+        if index >= len(argv):
+            raise ValueError("-e 后面缺少 键=值")
+        key, sep, value = argv[index].partition("=")
+        if not sep or not key:
+            raise ValueError(f"-e 的值必须是 键=值：{argv[index]}")
+        values[key] = value
+        index += 1
+    return values
+
+
+def main(argv=None):
     protocol = sys.stdout
     sys.stdout = sys.stderr
+    try:
+        extra_env = _cli_env(sys.argv[1:] if argv is None else list(argv))
+    except ValueError as exc:
+        print(f"[wfplatform.worker] 启动参数不合法：{exc}", file=sys.stderr, flush=True)
+        return 2
     base_dir = Path.cwd()
     workspace = None
     _send(protocol, {"event": "ready"})
@@ -273,7 +328,7 @@ def main():
                     continue
                 workspace = Path(raw_workspace) if raw_workspace else None
                 try:
-                    execution = _load(base_dir, workspace)
+                    execution = _load(base_dir, workspace, extra_env)
                 except _InitError as exc:
                     _send(
                         protocol,
@@ -342,11 +397,19 @@ def _drain(stream):
 
 
 class Worker:
-    """一张图对应的子进程句柄。"""
+    """一张图对应的子进程句柄。
 
-    def __init__(self, graph_dir, workspace=None):
+    ``runs_dir`` 给了就是这张图的运行记录目录（一次运行一个 ``<run_id>.json``），
+    ``label`` 只是给人看的图名（图的 name）；两者由 manager 传，父进程用 ``-e``
+    告诉子进程，子进程再交给 ``hooks/run_log``。``runs_dir`` 为 ``None``（或平台
+    关日志、钩子路径不存在）时一个 ``-e`` 都不传，行为与没有运行记录时逐字节一致。
+    """
+
+    def __init__(self, graph_dir, workspace=None, runs_dir=None, label=None):
         self.graph_dir = Path(graph_dir)
         self.workspace = None if workspace is None else Path(workspace)
+        self.runs_dir = None if runs_dir is None else Path(runs_dir)
+        self.label = label
         self.on_exit = None  # 非主动停止时由读线程回调，通知 manager 置 error
         self._process = None
         self._events = queue.Queue()
@@ -360,6 +423,21 @@ class Worker:
         """子进程是否还在运行（初始化成功与意外退出都靠它判定）。"""
         return self._process is not None and self._process.poll() is None
 
+    @property
+    def run_log_enabled(self):
+        """这轮子进程是否真会挂钩子（记录目录与钩子路径都在位）。"""
+        return self.runs_dir is not None and run_log_hook_path() is not None
+
+    def run_log_args(self):
+        """钩子变量的 ``-e`` 参数；不挂时返回空列表（命令行与今天完全一致）。"""
+        if not self.run_log_enabled:
+            return []
+        args = ["-e", f"run_log_dir={self.runs_dir}"]
+        if self.label:
+            args += ["-e", f"run_log_label={self.label}"]
+        args += ["-e", f"run_log_source={self.graph_dir / 'flow.json'}"]
+        return args
+
     def spawn(self):
         """只拉起子进程；manager 在锁内调用它，必须快，不等待 ready。"""
         env = dict(os.environ)
@@ -369,7 +447,7 @@ class Worker:
         env["PYTHONIOENCODING"] = "utf-8"
         try:
             self._process = subprocess.Popen(
-                [sys.executable, "-u", "-m", "wfplatform.worker"],
+                [sys.executable, "-u", "-m", "wfplatform.worker", *self.run_log_args()],
                 cwd=str(self.graph_dir),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,

@@ -2,6 +2,9 @@
 
 所有错误统一返回 ``{"ok": false, "error": "..."}``，文案不带宿主机路径。
 同一张图的 run 由 manager 的锁串行排队，HTTP 并发不会绕过它。
+运行记录与图定义是只读派生数据：运行记录经 ``wfplatform.runs`` 读
+``<RUNS_DIR>/<uuid>/<run_id>.json``（目录/排序/游标都在那里），
+``flow`` 直接回磁盘上的 flow.json，都不碰 manager 的状态；两者都在读出口脱敏。
 """
 
 import json
@@ -11,15 +14,17 @@ import sys
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import config
+from . import config, runs
 from .manager import ManagerError, NotFound
-from .store import normalize_uuid
+from .store import FLOW, normalize_uuid
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 JSON_TYPE = "application/json; charset=utf-8"
 _MAX_BODY_CHUNK = 1 << 20
+_RUNS_LIMIT_DEFAULT = 50
+_RUNS_LIMIT_MAX = 200
 
 
 class PlatformServer(ThreadingHTTPServer):
@@ -79,21 +84,37 @@ class PlatformHandler(BaseHTTPRequestHandler):
             return self._reject(405, "不支持的请求方法")
         prefix = "/api/graphs/"
         if path.startswith(prefix):
-            rest = path[len(prefix) :]
-            if rest.endswith("/run") and len(rest) > 4:
-                if method != "POST":
-                    return self._reject(405, "不支持的请求方法")
-                return self._run_graph(rest[:-4])
-            if rest.endswith("/init") and len(rest) > 5:
-                if method != "POST":
-                    return self._reject(405, "不支持的请求方法")
-                return self._init_graph(rest[:-5])
-            if rest and "/" not in rest:
+            graph_uuid, _, sub = path[len(prefix) :].partition("/")
+            if not graph_uuid:
+                return self._reject(404, "接口不存在")
+            if not sub:
                 if method == "GET":
-                    return self._get_graph(rest)
+                    return self._get_graph(graph_uuid)
                 if method == "DELETE":
-                    return self._delete_graph(rest)
+                    return self._delete_graph(graph_uuid)
                 return self._reject(405, "不支持的请求方法")
+            if sub == "run":
+                if method != "POST":
+                    return self._reject(405, "不支持的请求方法")
+                return self._run_graph(graph_uuid)
+            if sub == "init":
+                if method != "POST":
+                    return self._reject(405, "不支持的请求方法")
+                return self._init_graph(graph_uuid)
+            if sub == "runs":
+                if method == "GET":
+                    return self._list_runs(graph_uuid)
+                if method == "DELETE":
+                    return self._clear_runs(graph_uuid)
+                return self._reject(405, "不支持的请求方法")
+            if sub == "flow":
+                if method != "GET":
+                    return self._reject(405, "不支持的请求方法")
+                return self._get_flow(graph_uuid)
+            if sub.startswith("runs/") and len(sub) > len("runs/"):
+                if method != "GET":
+                    return self._reject(405, "不支持的请求方法")
+                return self._get_run(graph_uuid, sub[len("runs/") :])
         self._reject(404, "接口不存在")
 
     # -- API -------------------------------------------------------------
@@ -183,6 +204,93 @@ class PlatformHandler(BaseHTTPRequestHandler):
             return self._reject(500, str(exc))
         self._json(200, {"ok": True})
 
+    # -- 运行记录（只读派生数据，与图本身分开） --------------------------
+    def _list_runs(self, graph_uuid):
+        """新到旧；目录不存在即空数组，坏文件跳过，不因为一条坏记录 500。
+
+        排序、游标、摘要字段都在 :mod:`wfplatform.runs`（与 manager 的 retention
+        共用同一个读取口径）；这里只负责 limit 参数、图是否存在，以及把图目录 /
+        工作区前缀一并抹成相对路径的读出口脱敏。
+        """
+        if not self._require_graph(graph_uuid):
+            return
+        query = parse_qs(urlsplit(self.path).query)
+        limit = _run_limit((query.get("limit") or [""])[0])
+        if limit is None:
+            return self._reject(400, "limit 必须是正整数")
+        before = (query.get("before") or [""])[0]
+        directory = _runs_dir(graph_uuid)
+        if directory is None:
+            return self._json(200, [])
+        base_dir, workspace = _run_roots(self.server.manager, graph_uuid)
+        self._json(
+            200,
+            runs.summaries(
+                directory, limit, before, scrub=runs.redactor(base_dir, workspace)
+            ),
+        )
+
+    def _get_run(self, graph_uuid, run_id):
+        """单条完整记录；未知、坏文件、``run_id`` 不合形一律 404。"""
+        if not self._require_graph(graph_uuid):
+            return
+        record = None
+        directory = _runs_dir(graph_uuid)
+        if directory is not None:
+            base_dir, workspace = _run_roots(self.server.manager, graph_uuid)
+            record = runs.find(
+                directory, run_id, scrub=runs.redactor(base_dir, workspace)
+            )
+        if record is None:
+            return self._reject(404, "没有这条运行记录")
+        self._json(200, record)
+
+    def _clear_runs(self, graph_uuid):
+        """清空该图的运行记录：只删记录文件，目录与图都留着。"""
+        if not self._require_graph(graph_uuid):
+            return
+        directory = _runs_dir(graph_uuid)
+        failed = False
+        if directory is not None and directory.is_dir():
+            for path in directory.glob("*.json"):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    failed = True
+        if failed:  # 部分没删掉就说清楚，不假装清完了
+            return self._reject(500, "运行记录删除失败")
+        self._json(200, {"ok": True})
+
+    # -- 图定义（静态大对象，与状态轮询分开） ----------------------------
+    def _get_flow(self, graph_uuid):
+        if not self._require_graph(graph_uuid):
+            return
+        directory = self.server.manager.store.graph_dir(graph_uuid)
+        if directory is None:
+            return self._reject(404, "图不存在")
+        try:
+            data = (directory / FLOW).read_bytes()
+        except FileNotFoundError:
+            return self._reject(404, "图定义不存在")
+        except OSError:
+            return self._reject(500, "图定义读取失败")
+        try:
+            flow = json.loads(data.decode("utf-8-sig"))
+        except ValueError:  # 含 UnicodeDecodeError
+            return self._reject(500, "图定义不是合法的 JSON")
+        self._json(200, flow)
+
+    def _require_graph(self, graph_uuid):
+        """与详情接口一致：未知 UUID 回 404；返回 False 表示已回响应。"""
+        try:
+            self.server.manager.get(graph_uuid)
+        except NotFound as exc:
+            self._reject(404, str(exc))
+            return False
+        return True
+
     # -- 静态文件 --------------------------------------------------------
     def _static(self, method, path):
         if method not in ("GET", "HEAD"):
@@ -233,6 +341,34 @@ class PlatformHandler(BaseHTTPRequestHandler):
 
     def _reject(self, status, message):
         self._json(status, {"ok": False, "error": message})
+
+
+def _runs_dir(graph_uuid):
+    """该图的运行记录目录 ``<RUNS_DIR>/<uuid>``；UUID 不合法返回 None。
+
+    路径只由 :func:`wfplatform.runs.dir_for` 算（与 manager 的 retention 同一处），
+    这里不重复拼目录。
+    """
+    key = normalize_uuid(graph_uuid)
+    return None if key is None else runs.dir_for(key)
+
+
+def _run_roots(manager, graph_uuid):
+    """读出口脱敏用的两个前缀：图目录与工作区（与 manager 出口兜底同源）。"""
+    return manager.store.graph_dir(graph_uuid), manager.store.workspace_dir(graph_uuid)
+
+
+def _run_limit(value):
+    """limit 默认 50、上限 200；非正整数返回 None。"""
+    if value == "":
+        return _RUNS_LIMIT_DEFAULT
+    try:
+        limit = int(value)
+    except ValueError:
+        return None
+    if limit < 1:
+        return None
+    return min(limit, _RUNS_LIMIT_MAX)
 
 
 def _static_target(path):

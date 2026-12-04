@@ -22,6 +22,8 @@
   </div>
 </header>
 
+<p class="mock-banner" id="mock-banner" role="status" hidden></p>
+
 <p class="notice" id="notice" role="status" hidden></p>
 
 <main class="wrap">
@@ -37,41 +39,86 @@
   <ul class="graphs" id="graphs" hidden></ul>
 </main>
 
-<dialog class="detail" id="detail" aria-labelledby="detail-name">
-  <div class="detail-head">
-    <h2 id="detail-name">图详情</h2>
-    <button class="btn icon" id="detail-close" type="button" aria-label="关闭">×</button>
-  </div>
-
-  <div class="detail-meta">
-    <span class="badge" id="detail-status"></span>
-    <code class="uuid" id="detail-uuid"></code>
-    <span class="muted" id="detail-created"></span>
-  </div>
-
-  <p class="error-line" id="detail-error" hidden></p>
-
-  <div class="detail-actions">
-    <button class="btn primary" id="detail-run" type="button">执行</button>
-    <button class="btn" id="detail-copy" type="button">复制 UUID</button>
-  </div>
-
-  <section class="result" id="detail-result" hidden>
-    <div class="result-head">
-      <h3>执行结果</h3>
-      <span class="warn" id="result-truncated" hidden>结果已截断</span>
+<!-- 一张图一行：卡片 + 就地展开的详情面板（由 app.js 克隆，展开状态不重建）。 -->
+<template id="card-template">
+  <li class="card">
+    <div class="card-head">
+      <div class="card-title">
+        <span class="graph-name"></span>
+        <span class="badge card-badge"></span>
+      </div>
+      <div class="uid">
+        <code class="uuid card-uuid"></code>
+        <button class="copy card-copy" type="button" title="复制 UUID">复制</button>
+      </div>
     </div>
-    <p class="result-line" id="result-line"></p>
-    <ul class="errors" id="result-errors"></ul>
-    <ol class="nodes" id="result-nodes"></ol>
-    <details class="raw">
-      <summary id="result-raw-title">JSON</summary>
-      <pre class="code" id="result-json"></pre>
-    </details>
-  </section>
 
-  <p class="empty small" id="detail-idle">还没有执行过；点「执行」跑一次。</p>
-</dialog>
+    <p class="card-meta">
+      <span class="meta-created"></span>
+      <span class="meta-last">最近执行 <b class="meta-duration">—</b></span>
+    </p>
+
+    <p class="error-line card-error" hidden></p>
+
+    <div class="card-actions">
+      <button class="btn card-run" type="button">执行</button>
+      <button class="btn card-reinit" type="button" hidden>重新初始化</button>
+      <button class="btn card-detail" type="button" aria-expanded="false">详情</button>
+      <button class="btn danger card-remove" type="button">删除</button>
+    </div>
+
+    <div class="collapse card-panel-collapse">
+      <div class="collapse-inner">
+        <section class="panel" aria-label="图详情">
+          <!-- 卡片管操作，面板管信息：uuid / 复制 / 执行都只在卡片上，面板不重复 -->
+          <div class="detail-meta">
+            <span class="badge panel-badge"></span>
+            <span class="muted panel-created"></span>
+          </div>
+
+          <p class="error-line panel-error" hidden></p>
+
+          <div class="detail-actions">
+            <button class="btn panel-refresh" type="button">刷新运行记录</button>
+          </div>
+
+          <section class="panel-section preview-section">
+            <div class="section-head">
+              <h3>图预览</h3>
+              <span class="muted small">只读</span>
+            </div>
+            <div class="preview" tabindex="0" aria-label="图定义预览（只读）"></div>
+            <p class="hint preview-hint" hidden></p>
+          </section>
+
+          <section class="panel-section runs-section">
+            <div class="section-head">
+              <h3>运行记录</h3>
+              <span class="muted small runs-hint"></span>
+            </div>
+            <div class="runs"></div>
+          </section>
+
+          <section class="panel-section result" hidden>
+            <div class="result-head">
+              <h3>本页执行结果</h3>
+              <span class="warn result-truncated" hidden>结果已截断</span>
+            </div>
+            <p class="result-line"></p>
+            <ul class="errors result-errors"></ul>
+            <ol class="nodes result-nodes"></ol>
+            <details class="raw">
+              <summary class="result-raw-title">JSON</summary>
+              <pre class="code result-json"></pre>
+            </details>
+          </section>
+
+          <p class="empty small result-idle">还没有在本页执行过；点「执行」跑一次。</p>
+        </section>
+      </div>
+    </div>
+  </li>
+</template>
 
 </body>
 </html>

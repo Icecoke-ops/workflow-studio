@@ -30,6 +30,25 @@ _DEFAULT_DATA_DIR = _BASE_DIR / "data"
 DATA_DIR = Path(os.environ.get("PLATFORM_DATA_DIR") or _DEFAULT_DATA_DIR)
 GRAPHS_DIR = DATA_DIR / "graphs"
 
+# 运行记录：每图一个目录，一次运行一个 <run_id>.json（run_log 钩子写，读取方只读）
+RUNS_DIR = DATA_DIR / "runs"
+
+# 保留策略：读取方（wfplatform.runs）据此删整份旧文件，写者不管清理
+RUN_LOG_RETENTION_DAYS = 90
+RUN_LOG_MAX_RECORDS = 5000
+
+
+def _run_log_hook():
+    """日志钩子路径：环境变量给了就照用，空串表示关日志，否则取仓库自带的。"""
+    override = os.environ.get("PLATFORM_RUN_LOG_HOOK")
+    if override is None:
+        return _BASE_DIR.parent / "hooks" / "run_log"
+    return Path(override) if override.strip() else None
+
+
+# 平台与钩子唯一的耦合点：这个路径 + 下面三个 -e 变量 + 记录格式（契约 §9.8 / §10）
+RUN_LOG_HOOK = _run_log_hook()
+
 # 每张图一个工作区，图里用 ${workspace} 读写用户数据
 _DEFAULT_WORKSPACE_DIR = _BASE_DIR / "workspace"
 WORKSPACE_DIR = Path(
