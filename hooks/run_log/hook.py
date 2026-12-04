@@ -38,7 +38,9 @@ from pathlib import Path
 from engine.preview import preview
 
 VERSION = 1
-DEFAULT_MAX_CHARS = 8192
+# 预览走 ``engine.preview.preview()``，它自己就截到 600 字符；所以这里默认 600，
+# ``run_log_max_chars`` 只能在这个上限内往小调（契约 §10）。
+DEFAULT_MAX_CHARS = 600
 RECORD_MAX_BYTES = 256 * 1024
 TRUNCATED_MARK = "…(截断)"
 OMITTED_BODY = "<过长，已省略>"
@@ -136,7 +138,7 @@ def _probe(directory):
 
 
 def _checked_max_chars():
-    """``run_log_max_chars`` 可选，默认 8192；给了就必须是正整数。"""
+    """``run_log_max_chars`` 可选，默认 600（``preview()`` 自己的上限）；给了就必须是正整数。"""
     raw = os.environ.get("run_log_max_chars")
     if not raw:
         return DEFAULT_MAX_CHARS

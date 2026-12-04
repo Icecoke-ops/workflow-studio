@@ -19,7 +19,6 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import config, runs
 from .manager import ManagerError, NotFound
 from .store import FLOW, normalize_uuid
-from .worker import scrub
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 JSON_TYPE = "application/json; charset=utf-8"
@@ -227,10 +226,7 @@ class PlatformHandler(BaseHTTPRequestHandler):
         self._json(
             200,
             runs.summaries(
-                directory,
-                limit,
-                before,
-                scrub=lambda text: scrub(text, base_dir, workspace),
+                directory, limit, before, scrub=runs.redactor(base_dir, workspace)
             ),
         )
 
@@ -243,9 +239,7 @@ class PlatformHandler(BaseHTTPRequestHandler):
         if directory is not None:
             base_dir, workspace = _run_roots(self.server.manager, graph_uuid)
             record = runs.find(
-                directory,
-                run_id,
-                scrub=lambda text: scrub(text, base_dir, workspace),
+                directory, run_id, scrub=runs.redactor(base_dir, workspace)
             )
         if record is None:
             return self._reject(404, "没有这条运行记录")
