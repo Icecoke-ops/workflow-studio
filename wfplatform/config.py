@@ -30,6 +30,9 @@ _DEFAULT_DATA_DIR = _BASE_DIR / "data"
 DATA_DIR = Path(os.environ.get("PLATFORM_DATA_DIR") or _DEFAULT_DATA_DIR)
 GRAPHS_DIR = DATA_DIR / "graphs"
 
+# 运行记录：每图一个目录，一次运行一个 <run_id>.json（run_log 钩子写，读取方只读）
+RUNS_DIR = DATA_DIR / "runs"
+
 # 每张图一个工作区，图里用 ${workspace} 读写用户数据
 _DEFAULT_WORKSPACE_DIR = _BASE_DIR / "workspace"
 WORKSPACE_DIR = Path(
