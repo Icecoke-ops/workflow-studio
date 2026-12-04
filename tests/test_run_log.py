@@ -9,7 +9,10 @@
 - 落盘不做路径脱敏（脱敏是读出口的事），只按键名脱敏 ``input.env``；
 - **v1 边界**：校验/初始化阶段就失败的那一轮**不产生记录**（§10），记录只在真有运行时有；
 - ``run_log_max_chars`` 默认跟 ``engine.preview.MAX_CHARS``（600）一致，只能往小调，
-  所以截断用例必须把值设到 600 以下。
+  所以截断用例必须把值设到 600 以下；
+- 整条记录超 256 KiB 有两级降级：先把 ``output`` 的预览换成 ``"<过长，已省略>"``（端口名
+  保留、``truncated=true``），再不行整条不写 + stderr 一行警告，**运行结果不受影响**；
+- 钩子自己的配置键（``run_log_*``）不进记录（§9.8 裁定；落盘前的 env 里要剔掉）。
 
 直接运行：python tests/test_run_log.py
 
@@ -17,6 +20,7 @@
 hooks/run_log），用来确认这些用例真的咬得住错误，而不是只能在正式实现上跑绿。
 """
 
+import ast
 import io
 import json
 import os
@@ -69,7 +73,12 @@ RECORD_KEYS = {
 }
 
 TRUNC_MARK = "…(截断)"
+OMIT_MARK = "<过长，已省略>"
+RECORD_LIMIT = 256 * 1024  # §10 二级降级阈值：整条记录序列化后的上限
 REDACTED = "<redacted>"
+
+# §9.8：钩子自己的配置键，不许出现在记录的 input.env 里
+HOOK_CONFIG_KEYS = ("run_log_dir", "run_log_label", "run_log_source", "run_log_max_chars")
 
 # §10 脱敏键名规则：命中即整值替换，大小写不敏感（照契约抄的正则）
 SECRET_RE = re.compile(
@@ -282,7 +291,59 @@ class Boom(Component):
         raise RuntimeError("BOOM-SENTINEL 节点炸了")
 
 
-COMPONENTS = [Echo, Chain, LongText, Marker, Saboteur, Boom, BoomInit]
+class Wide(Component):
+    """600 个输出端口，每个 600 字符：整条记录远超 256 KiB，用来打二级降级。"""
+
+    name = "Wide"
+    title = "多端口"
+
+    PORTS = 600
+
+    @staticmethod
+    def config_schema():
+        return {"chars": {"type": "integer", "default": 600}}
+
+    @staticmethod
+    def input_schema():
+        return {}
+
+    @staticmethod
+    def output_schema():
+        return {f"p{index}": {"type": "num"} for index in range(Wide.PORTS)}
+
+    def __init__(self, config):
+        self.chars = config["chars"]
+
+    def invoke(self):
+        return {f"p{index}": "W" * self.chars for index in range(Wide.PORTS)}
+
+
+class HugeBoom(Component):
+    """失败原因本身就有 300 KB：换掉 output 预览也压不到 256 KiB 以内，用来打三级降级。"""
+
+    name = "HugeBoom"
+    title = "巨型错误"
+
+    @staticmethod
+    def config_schema():
+        return {}
+
+    @staticmethod
+    def input_schema():
+        return {}
+
+    @staticmethod
+    def output_schema():
+        return {"value": {"type": "num"}}
+
+    def __init__(self, config):
+        pass
+
+    def invoke(self):
+        raise RuntimeError("E" * 300000)
+
+
+COMPONENTS = [Echo, Chain, LongText, Marker, Saboteur, Boom, BoomInit, Wide, HugeBoom]
 '''
 
 _TEMP_DIR = None
@@ -623,6 +684,108 @@ def case_truncation_custom_limit():
         )
 
 
+def case_record_too_big_uses_placeholder():
+    """§10 二级降级：整条超 256 KiB → output 预览换成「<过长，已省略>」，端口名保留、truncated=true。"""
+    with tempfile.TemporaryDirectory(prefix="run_log_wide_") as tmp, env_guard():
+        execution, logs, _ = _execute(tmp, [node("n1", "rlg", "Wide", {"chars": 600})])
+        record, file_path = _one_record(logs)
+        ports = record["output"].get("n1") or {}
+        expected = {f"p{index}" for index in range(600)}
+        check(
+            set(ports) == expected,
+            f"降级只换预览正文、端口名要保留：应有 {len(expected)} 个端口，"
+            f"实际 {len(ports)} 个（缺 {sorted(expected - set(ports))[:3]}）",
+        )
+        check(
+            set(ports.values()) == {OMIT_MARK},
+            f"输出预览正文应换成 {OMIT_MARK!r}，实际样本 {list(ports.values())[:2]!r}",
+        )
+        check(
+            record["truncated"] is True,
+            f"降级过就应 truncated=true，实际 {record['truncated']!r}",
+        )
+        size = len(file_path.read_bytes())
+        check(
+            size <= RECORD_LIMIT,
+            f"降级后整条记录应回到 256 KiB（{RECORD_LIMIT} 字节）以内，实际 {size} 字节",
+        )
+        check(
+            600 * 602 > RECORD_LIMIT,
+            "夹具没撑过 256 KiB（600 端口 × 600 字符），这条用例测不到降级分支",
+        )
+        check(
+            execution.status == {"n1": "fresh"},
+            f"降级只影响记录，不影响运行：{execution.status}",
+        )
+
+
+def case_record_still_too_big_writes_nothing():
+    """§10 三级降级：换占位仍超 256 KiB → 整条不写、stderr 一行警告、运行结果不受影响。"""
+    with tempfile.TemporaryDirectory(prefix="run_log_toobig_") as tmp, env_guard():
+        hook = hook_path()
+        work, logs = _case_dir(tmp)
+        path = _write(work, _flow([node("n1", "rlg", "HugeBoom")]))
+        buffer = io.StringIO()
+        with redirect_stderr(buffer):
+            exc = expect_raises(
+                ExecutionError,
+                lambda: execute(
+                    get_registry(),
+                    str(path),
+                    cli_env={"run_log_dir": str(logs)},
+                    hook=hook,
+                ),
+            )
+        check(
+            len(str(exc)) > RECORD_LIMIT,
+            f"夹具要让 errors/error 自己就撑过 256 KiB（换占位也压不下来），"
+            f"实际 {len(str(exc))} 字符",
+        )
+        check(
+            "E" * 1000 in str(exc),
+            "§9.8 硬约束 1：运行期异常必须原样上抛，钩子不能为了写记录截断它",
+        )
+        check(
+            _files(logs) == [],
+            f"§10：换占位仍超 256 KiB 时整条不写，实际写了 {_files(logs)}",
+        )
+        check(
+            buffer.getvalue().strip() != "",
+            "§10：放弃记录时必须往 stderr 打一行警告，实际 stderr 是空的",
+        )
+
+
+def case_hook_config_keys_excluded():
+    """§9.8：钩子自己的配置键不进记录（input.env 里该剔掉），别的 -e 值照旧入档。"""
+    with tempfile.TemporaryDirectory(prefix="run_log_cfg_") as tmp, env_guard():
+        execution, logs, _ = _execute(
+            tmp,
+            [node("n1", "rlg", "Echo", {"tag": "v1"})],
+            cli_env={
+                "run_log_label": "日报生成",
+                "run_log_source": "flow.json",
+                "run_log_max_chars": "80",
+                "MODE": "daily",
+            },
+        )
+        record, _ = _one_record(logs)
+        env = record["input"]["env"]
+        for key in HOOK_CONFIG_KEYS:
+            check(
+                key not in env,
+                f"§9.8：钩子配置键 {key!r} 不该进记录的 input.env（实际 keys={sorted(env)}）",
+            )
+        check(
+            env.get("MODE") == "daily",
+            f"剔除只针对钩子自己的键，别的 -e 值照旧入档：MODE={env.get('MODE')!r}",
+        )
+        check(
+            record["label"] == "日报生成" and record["source"] == "flow.json",
+            f"被剔掉的键只影响 input.env，label/source 仍要写进去："
+            f"{record['label']!r} / {record['source']!r}",
+        )
+
+
 def case_preview_unchanged_when_short():
     """没超上限时：truncated=false，预览与 engine.preview.preview() 逐字一致。"""
     with tempfile.TemporaryDirectory(prefix="run_log_short_") as tmp, env_guard():
@@ -854,6 +1017,35 @@ def case_no_temp_files_left():
         check(files == [f"{execution.run_id}.json"], f"目录里应只剩记录文件，实际 {files}")
 
 
+# 顶层模块名 → 命中时的原因（§9.8 / §10）
+READER_MODULES = {
+    "wfplatform": "§10 写者不许 import 读取方",
+    "studio": "§9.8 写者不许为了复用脱敏去 import 别的模块",
+}
+
+
+def _forbidden_imports(source):
+    """按 AST 找出真实 import 里命中的读取方模块，返回 [(行号, 模块名, 原因)]。
+
+    只认 ``import x`` / ``from x import …`` 的绝对导入：``from . import x`` 这类包内
+    相对导入不可能落到别的顶层模块，跳过。文档字符串、注释、字符串字面量里提到模块名
+    （例如讲多进程时写 ``python -m wfplatform run``）不是 import，不能算违规。
+    """
+    hits = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names = [(node.lineno, alias.name) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [(node.lineno, node.module)] if node.level == 0 and node.module else []
+        else:
+            continue
+        for lineno, module in names:
+            reason = READER_MODULES.get(module.split(".", 1)[0])
+            if reason:
+                hits.append((lineno, module, reason))
+    return hits
+
+
 def case_hook_does_not_import_reader():
     """§9.8/§10：写者不 import 读取方（platform），脱敏也不许借别人的模块。"""
     path = Path(hook_path())
@@ -862,15 +1054,14 @@ def case_hook_does_not_import_reader():
         texts.append((entry.relative_to(path).as_posix(), entry.read_text(encoding="utf-8")))
     check(texts, "钩子目录里应至少有一个 .py")
     for name, text in texts:
+        hits = _forbidden_imports(text)
         check(
-            "wfplatform" not in text,
-            f"{name} 出现了 wfplatform：§10 写者不许 import 读取方",
+            not hits,
+            f"{name} 导入了读取方模块："
+            + "；".join(
+                f"第 {lineno} 行 import {module!r}（{reason}）" for lineno, module, reason in hits
+            ),
         )
-        for forbidden in ("import studio", "from studio"):
-            check(
-                forbidden not in text,
-                f"{name} 出现了 {forbidden!r}：§9.8 写者不许为了复用脱敏去 import 别的模块",
-            )
 
 
 def case_validation_failure_writes_no_record():
@@ -935,6 +1126,9 @@ CASES = [
     ("input.env 按 §10 键名脱敏（大小写混写也命中）", case_env_redacted),
     ("run_log_max_chars 调小：预览截断 + …(截断) + truncated=true", case_truncation_custom_limit),
     ("没超上限：truncated=false 且预览与 preview() 一致", case_preview_unchanged_when_short),
+    ("整条超 256 KiB：预览换「<过长，已省略>」、端口名保留、truncated=true", case_record_too_big_uses_placeholder),
+    ("换占位仍超 256 KiB：整条不写 + stderr 警告，运行不受影响", case_record_still_too_big_writes_nothing),
+    ("钩子配置键不进 input.env", case_hook_config_keys_excluded),
     ("失败的一轮：记录照写、errors 按节点 id、error 是整轮原因", case_failed_run_recorded),
     ("写记录失败只打警告：运行结果与 run_id 不受影响", case_hook_never_raises),
     ("install：缺 run_log_dir 启动即报错且不开跑", case_install_requires_run_log_dir),
