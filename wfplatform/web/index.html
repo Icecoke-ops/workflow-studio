@@ -70,17 +70,15 @@
     <div class="collapse card-panel-collapse">
       <div class="collapse-inner">
         <section class="panel" aria-label="图详情">
+          <!-- 卡片管操作，面板管信息：uuid / 复制 / 执行都只在卡片上，面板不重复 -->
           <div class="detail-meta">
             <span class="badge panel-badge"></span>
-            <code class="uuid panel-uuid"></code>
-            <button class="copy panel-copy" type="button">复制 UUID</button>
             <span class="muted panel-created"></span>
           </div>
 
           <p class="error-line panel-error" hidden></p>
 
           <div class="detail-actions">
-            <button class="btn primary panel-run" type="button">执行</button>
             <button class="btn panel-refresh" type="button">刷新运行记录</button>
           </div>
 

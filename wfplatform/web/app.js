@@ -809,11 +809,8 @@ function boot() {
       collapse: q('.card-panel-collapse'),
       panel: q('.panel'),
       panelBadge: q('.panel-badge'),
-      panelUuid: q('.panel-uuid'),
-      panelCopy: q('.panel-copy'),
       panelCreated: q('.panel-created'),
       panelError: q('.panel-error'),
-      panelRunBtn: q('.panel-run'),
       panelRefreshBtn: q('.panel-refresh'),
       preview: q('.preview'),
       previewHint: q('.preview-hint'),
@@ -840,9 +837,7 @@ function boot() {
     view.collapse.setAttribute('aria-hidden', 'true')
 
     view.copyBtn.addEventListener('click', () => copyUuid(uuid))
-    view.panelCopy.addEventListener('click', () => copyUuid(uuid))
     view.runBtn.addEventListener('click', () => runGraph(uuid))
-    view.panelRunBtn.addEventListener('click', () => runGraph(uuid))
     view.reinitBtn.addEventListener('click', () => reinitGraph(uuid))
     view.removeBtn.addEventListener('click', () => removeGraph(uuid))
     view.detailBtn.addEventListener('click', () => {
@@ -882,14 +877,12 @@ function boot() {
     view.removeBtn.disabled = running
     view.reinitBtn.hidden = !(graph.status === 'error' && !running)
 
-    // 面板里的同一份信息
+    // 面板里的同一份信息（只留状态与创建时间：卡片管操作，面板管信息）
     view.panelBadge.className = `badge panel-badge badge-tone-${info.tone}`
     view.panelBadge.textContent = info.label
-    view.panelUuid.textContent = graph.uuid
     view.panelCreated.textContent = `创建 ${formatTime(graph.created_at || detail.created_at)}`
     view.panelError.hidden = !error
     view.panelError.textContent = error
-    view.panelRunBtn.disabled = running
 
     renderPanelResult(view, detail)
     syncExpanded(view)
@@ -954,28 +947,23 @@ function boot() {
   async function loadFlow(uuid) {
     const record = state.flows.get(uuid) || {}
     if (record.status === 'loading') return
-    state.flows.set(uuid, { status: 'loading', flow: record.flow || null, message: '' })
+    state.flows.set(uuid, { status: 'loading', flow: record.flow || null })
     renderPanelFlow(uuid)
 
     if (mock.flow) {
-      state.flows.set(uuid, { status: 'ready', flow: MOCK_FLOW, message: '' })
+      state.flows.set(uuid, { status: 'ready', flow: MOCK_FLOW })
       renderPanelFlow(uuid)
       return
     }
 
     const result = await request(`/api/graphs/${uuid}/flow`)
     if (!result.ok) {
-      // 404 / 失败 -> 「暂无图定义」空态，灰字，不报红
-      state.flows.set(uuid, { status: 'empty', flow: null, message: explainFailure(result) })
+      // 404 / 失败 -> 「暂无图定义」空态，灰字，不报红，也不重复说接口没上线
+      state.flows.set(uuid, { status: 'empty', flow: null })
     } else {
       const body = result.payload
       const flow = body && typeof body === 'object' && !Array.isArray(body) ? body : null
-      state.flows.set(
-        uuid,
-        flow
-          ? { status: 'ready', flow, message: '' }
-          : { status: 'empty', flow: null, message: '接口返回的不是图定义对象' },
-      )
+      state.flows.set(uuid, flow ? { status: 'ready', flow } : { status: 'empty', flow: null })
     }
     renderPanelFlow(uuid)
   }
@@ -983,7 +971,7 @@ function boot() {
   function renderPanelFlow(uuid) {
     const view = state.views.get(uuid)
     if (!view) return
-    const record = state.flows.get(uuid) || { status: 'idle', flow: null, message: '' }
+    const record = state.flows.get(uuid) || { status: 'idle', flow: null }
     view.preview.replaceChildren()
     view.previewHint.hidden = true
     view.previewHint.textContent = ''
@@ -992,10 +980,6 @@ function boot() {
       view.preview.append(
         el('p', 'empty small', record.status === 'loading' ? '正在读取图定义…' : '暂无图定义，无法画预览'),
       )
-      if (record.message) {
-        view.previewHint.hidden = false
-        view.previewHint.textContent = `（${record.message}）`
-      }
       return
     }
 
@@ -1206,7 +1190,13 @@ function boot() {
     }
 
     const head = el('div', 'runs-head')
-    head.append(el('span', '', '状态'), el('span', '', '开始时间'), el('span', '', '耗时'), el('span', '', 'run_id'))
+    head.append(
+      el('span', '', '状态'),
+      el('span', '', '开始时间'),
+      el('span', '', '耗时'),
+      el('span', '', 'run_id'),
+      el('span', ''),
+    )
     view.runs.append(head)
     record.items.forEach((item, index) => view.runs.append(buildRunRow(view, item, index)))
     if (record.hasMore) {
@@ -1238,6 +1228,10 @@ function boot() {
     row.append(el('span', 'run-time', formatTime(item.startedText)))
     row.append(el('span', 'run-dur', formatDuration(item.duration)))
     row.append(el('span', 'run-id', item.runId || '（缺少 run_id）'))
+    // 展开指示：靠 aria-expanded 驱动 CSS 旋转，不额外维护状态
+    const caret = el('span', 'run-caret', '▸')
+    caret.setAttribute('aria-hidden', 'true')
+    row.append(caret)
 
     const collapse = el('div', 'collapse run-collapse')
     const inner = el('div', 'collapse-inner')
@@ -1361,30 +1355,38 @@ function boot() {
     return fragment
   }
 
+  /**
+   * 摘要里的一格：<div class="fact"><dt>标签</dt><dd>值</dd></div>。
+   * wide=true 时占满整行（run_id 用）。value 可以直接给 DOM 节点（例如状态徽标）。
+   */
+  function runFact(label, value, valueTag = '', wide = false) {
+    const cell = el('div', wide ? 'fact is-wide' : 'fact')
+    cell.append(el('dt', '', label))
+    const dd = el('dd')
+    if (value && typeof value === 'object' && typeof value.nodeType === 'number') {
+      dd.append(value)
+    } else if (valueTag) {
+      dd.append(el(valueTag, '', String(value)))
+    } else {
+      dd.append(document.createTextNode(String(value)))
+    }
+    cell.append(dd)
+    return cell
+  }
+
+  /** 一条运行记录的摘要：小网格（每格「小标签 + 值」），run_id 单独一行。 */
   function buildRunRecord(uuid, runId, run) {
     const fragment = document.createDocumentFragment()
 
-    const facts = el('div', 'run-facts')
+    const facts = el('dl', 'run-facts')
     const info = runStatusInfo(run.status)
-    facts.append(el('span', `badge badge-tone-${info.tone}`, info.label))
-    facts.append(el('span', '', `开始 ${formatTime(run.startedText)}`))
-    facts.append(el('span', '', `耗时 ${formatDuration(run.duration)}`))
-    const idFact = el('span')
-    idFact.append(document.createTextNode('run_id '))
-    idFact.append(el('code', '', run.runId || '—'))
-    facts.append(idFact)
-    if (run.label) {
-      const labelFact = el('span')
-      labelFact.append(document.createTextNode('标签 '))
-      labelFact.append(el('code', '', run.label))
-      facts.append(labelFact)
-    }
-    if (run.source) {
-      const sourceFact = el('span')
-      sourceFact.append(document.createTextNode('来源 '))
-      sourceFact.append(el('code', '', run.source))
-      facts.append(sourceFact)
-    }
+    facts.append(runFact('状态', el('span', `badge badge-tone-${info.tone}`, info.label)))
+    facts.append(runFact('开始', formatTime(run.startedText)))
+    facts.append(runFact('耗时', formatDuration(run.duration)))
+    if (run.label) facts.append(runFact('标签', run.label, 'code'))
+    if (run.source) facts.append(runFact('来源', run.source, 'code'))
+    // run_id 单独占一行，等宽小字，不和其他信息挤一格
+    facts.append(runFact('run_id', run.runId || '—', 'code', true))
     fragment.append(facts)
 
     if (run.newer) {

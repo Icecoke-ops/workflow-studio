@@ -37,6 +37,8 @@
   --color-bg: #f6f8fa;
   --color-surface: #ffffff;
   --color-surface-2: #f6f8fa;
+  /* 可点行的悬停底色：比面板白深一隅 */
+  --color-surface-hover: #eef2f6;
   --color-border: #d8dee4;
   --color-border-strong: #a8b2bd;
   --color-text: #1f2328;
@@ -74,6 +76,7 @@
   --size-col-duration: 72px;
   --size-col-time-min: 120px;
   --size-col-id-min: 120px;
+  --size-col-caret: 14px;
   /* 键值表的键列 */
   --size-kv-key-min: 120px;
 
@@ -381,7 +384,8 @@ code, pre { font-family: var(--font-mono); }
   display: grid;
   grid-template-columns:
     var(--size-col-status) minmax(var(--size-col-time-min), 1fr)
-    var(--size-col-duration) minmax(var(--size-col-id-min), 1.4fr);
+    var(--size-col-duration) minmax(var(--size-col-id-min), 1.4fr)
+    var(--size-col-caret);
   align-items: center;
   gap: var(--gap-sm);
   text-align: left;
@@ -406,7 +410,7 @@ code, pre { font-family: var(--font-mono); }
   font-size: var(--font-xs);
   cursor: pointer;
 }
-.run-row:hover { background: var(--color-surface-2); }
+.run-row:hover { background: var(--color-surface-hover); }
 .run-row .run-time, .run-row .run-dur { color: var(--color-text-2); }
 .run-row .run-id {
   color: var(--color-muted);
@@ -415,6 +419,18 @@ code, pre { font-family: var(--font-mono); }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* 展开指示：靠 aria-expanded 旋转，reduce 下关掉过渡 */
+.run-caret {
+  justify-self: end;
+  color: var(--color-muted);
+  font-size: var(--font-2xs);
+  line-height: 1;
+  transition: transform var(--duration-collapse) var(--ease-collapse);
+}
+.run-row[aria-expanded="true"] .run-caret {
+  color: var(--color-text-2);
+  transform: rotate(90deg);
 }
 .run-row.is-unreadable .run-time { font-style: italic; }
 
@@ -429,15 +445,28 @@ code, pre { font-family: var(--font-mono); }
 .run-detail .note { margin: 0; font-size: var(--font-xs); }
 .note { margin: 0; font-size: var(--font-xs); color: var(--color-text-2); }
 .note.is-fail { color: var(--color-fail-fg); }
+/* 单次运行摘要：2-3 列小网格，每格「小标签 + 值」；窄了自然折行，不横向滚动 */
 .run-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--gap-2xs) var(--gap-lg);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--gap-sm) var(--gap-lg);
   margin: 0;
-  color: var(--color-text-2);
   font-size: var(--font-2xs);
 }
-.run-facts code { color: var(--color-text); }
+.run-facts .fact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3xs);
+  min-width: 0;
+}
+.run-facts .fact.is-wide { grid-column: 1 / -1; }
+.run-facts dt { color: var(--color-muted); }
+.run-facts dd {
+  margin: 0;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+.run-facts code { font-size: var(--font-2xs); color: var(--color-text); }
 
 .kv {
   display: grid;
@@ -536,14 +565,16 @@ code, pre { font-family: var(--font-mono); }
   .runs-head, .run-row {
     grid-template-columns:
       var(--size-col-status) 1fr
-      var(--size-col-duration);
+      var(--size-col-duration) var(--size-col-caret);
   }
   .run-row .run-id { display: none; }
+  .run-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kv { grid-template-columns: 1fr; }
 }
 
 /* ---- 减少动效：关掉过渡与动画 -------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
   .collapse { transition: none; }
+  .run-caret { transition: none; }
   .badge-tone-busy { animation: none; }
 }
