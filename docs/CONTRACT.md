@@ -600,6 +600,8 @@ v1 一个钩子、无断点（"继续"就是跑到结束）、调试期间改图
 | `error` | str \| null | 本轮被异常打断的原因（`run_all()` 抛出的原文），此时 `output` 为空、能填的字段照填。**v1 边界：初始化/校验阶段就失败时不产生记录**——那时 `prepare` 已经抛出、`serve` 还没被调用，钩子根本没接管运行（要覆盖这一段就得加引擎入口，v1 不做） |
 | `truncated` | bool | 记录被截断过即 `true` |
 
+`run_log_*` 是钩子自己的配置键，**不进** `input.env`：`run_log_dir` / `run_log_label` / `run_log_source` / `run_log_max_chars` 四个键一律不出现（它们不是这次运行的输入）。剔除只针对 `input.env` 这一处，`label` / `source` 仍照常写进顶层字段。
+
 **脱敏**：`input.env` 中键名命中 `(?i)token|secret|password|passwd|credential|api_key|apikey|access_key` 的值一律替换为 `"<redacted>"`，其余原样。**不做路径脱敏**：记录是本机文件，只在 127.0.0.1 上流转；写者也**不许**为了复用脱敏去 import 别的模块。
 
 **截断**：单端口预览超 `run_log_max_chars`（默认 600）→ 截断并在末尾加 `…(截断)`，置 `truncated=true`（`preview()` 自身已截到 600，所以这个值只在小到能提前截断时才有行为差异）；整条记录序列化后超 256 KiB → 先把 `output` 的预览正文替换为 `"<过长，已省略>"`（保留端口名），再不行则本条不写并往 stderr 打一行警告。
