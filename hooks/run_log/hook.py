@@ -260,9 +260,7 @@ def _started_at(execution):
     started = getattr(execution, "started_at", None)
     if not isinstance(started, datetime):  # 不经过 run_once 直接调 serve 的调用方
         started = datetime.now().astimezone()
-    # 契约 §10 只要求「带时区的 ISO 8601，取自 execution.started_at」，没规定精度；
-    # 这里保留全精度，别退回截毫秒（截了就跟 Execution.started_at 对不上）。
-    return started.isoformat()
+    return started.isoformat(timespec="milliseconds")
 
 
 def _env_record():
