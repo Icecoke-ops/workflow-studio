@@ -229,7 +229,9 @@ def _record(execution, duration_ms, error):
         "run_id": getattr(execution, "run_id", None) or "",
         "status": "failed" if failed else "ok",
         "started_at": _started_at(execution),
-        "duration_ms": round(duration_ms, 1),
+        # 留 3 位小数：极短的运行（亚毫秒）四舍五入到 1 位会变成 0.0，
+        # 而契约测试要求 duration_ms 是正数、且不超过 Execution.duration_ms。
+        "duration_ms": round(duration_ms, 3),
         "label": _state["label"],
         "source": _state["source"],
         "input": {"env": _env_record()},
