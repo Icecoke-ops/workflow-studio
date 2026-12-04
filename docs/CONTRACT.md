@@ -544,7 +544,6 @@ WebSocket 服务，Studio 的调试器直连。引擎启动后**不自动跑任�
 ### 9.7 版本边界
 
 v1 一个钩子、无断点（"继续"就是跑到结束）、调试期间改图结构不生效：会话在启动时对工作流取快照，调试中改动画布不影响当前会话（新加的节点回 `节点 n1 不存在`；`inspect` 对快照外的 id 回 `未知节点：n1`），要重新开始调试才按新结构跑。多钩子串联留到输入输出结构能保证一致时再做。
-
 ### 9.8 官方钩子：`hooks/run_log/`
 
 把**每一轮运行写成一个文件**（`<run_log_dir>/<run_id>.json`，记录格式见 §10）。与 `result_file` 同风格：`install(ctx)` 注册、环境变量从 `-e` 来、`install` 阶段就检查配置——配错立刻报错退出，不开跑。
@@ -554,7 +553,7 @@ v1 一个钩子、无断点（"继续"就是跑到结束）、调试期间改图
 | `run_log_dir` | 是 | 记录目录，不存在则创建。`install` 阶段检查：目录建不出来或不可写 → 报错退出 |
 | `run_log_label` | 否 | 人类标签（运行平台传图的 name），写进 `label` |
 | `run_log_source` | 否 | 工作流来源（运行平台传 `flow.json` 路径），写进 `source`。`workflow_loaded` 的 `path` 在「从对象加载」时是空串，故单独给 |
-| `run_log_max_chars` | 否 | 单个端口预览上限，默认 8192 |
+| `run_log_max_chars` | 否 | 单个端口预览上限，默认 **600**（= `engine.preview.preview()` 自身的 `MAX_CHARS`）；**只能调小**，调大没有效果，因为 `preview()` 已经先截到 600 |
 
 用到的事件：`workflow_loaded`（只读留原始 `workflow`，用来算末端节点，不写回）、`env_ready`（只读留合并后的 `env`，脱敏后入档）、以及 `serve(execution)`（见 §9.1）——**用它驱动整轮**：先 `execution.run_all()`，再在 `finally` 里写记录。
 
@@ -595,12 +594,12 @@ v1 一个钩子、无断点（"继续"就是跑到结束）、调试期间改图
 | `input.env` | object | 合并后的运行环境（工作流 `env` + `-e`），**已脱敏** |
 | `output` | object | **末端节点**（出度为 0 的节点，按拓扑序）的 `端口 → 预览`；无值的端口不出现。预览用 `engine.preview.preview()`，与 `result_file` 同口径 |
 | `errors` | object | `节点 id → 失败原因`，取自 `execution.errors`。**不记节点入参出参**（运行级日志与节点级日志是两件事，后者不做） |
-| `error` | str \| null | 本轮被异常打断的原因；初始化阶段就失败时是初始化错误原文，此时 `output` 为空、其余字段能填就填 |
+| `error` | str \| null | 本轮被异常打断的原因（`run_all()` 抛出的原文），此时 `output` 为空、能填的字段照填。**v1 边界：初始化/校验阶段就失败时不产生记录**——那时 `prepare` 已经抛出、`serve` 还没被调用，钩子根本没接管运行（要覆盖这一段就得加引擎入口，v1 不做） |
 | `truncated` | bool | 记录被截断过即 `true` |
 
 **脱敏**：`input.env` 中键名命中 `(?i)token|secret|password|passwd|credential|api_key|apikey|access_key` 的值一律替换为 `"<redacted>"`，其余原样。**不做路径脱敏**：记录是本机文件，只在 127.0.0.1 上流转；写者也**不许**为了复用脱敏去 import 别的模块。
 
-**截断**：单端口预览超 `run_log_max_chars`（默认 8192）→ 截断并在末尾加 `…(截断)`，置 `truncated=true`；整条记录序列化后超 256 KiB → 先把 `output` 的预览正文替换为 `"<过长，已省略>"`（保留端口名），再不行则本条不写并往 stderr 打一行警告。
+**截断**：单端口预览超 `run_log_max_chars`（默认 600）→ 截断并在末尾加 `…(截断)`，置 `truncated=true`（`preview()` 自身已截到 600，所以这个值只在小到能提前截断时才有行为差异）；整条记录序列化后超 256 KiB → 先把 `output` 的预览正文替换为 `"<过长，已省略>"`（保留端口名），再不行则本条不写并往 stderr 打一行警告。
 
 **脱敏的两个位置**：`input.env` 的密钥类键由**写者**在落盘前脱敏（见上）；**路径脱敏是读取方的事**——落盘文件在本机，可以留绝对路径，但读取方把它吐给 HTTP/界面之前**必须**按 `AGENTS.md` 的红线替换成 `<project>` / `<home>` / `<path>` 这类占位符（运行平台已在 `wfplatform/worker.py` 的 `scrub()` 里有现成规则）。
 
