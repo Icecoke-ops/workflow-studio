@@ -541,6 +541,17 @@ def case_running_state_and_resources():
         ended["pid"] == pid,
         f"跑完后 pid 仍是那个常驻子进程：{pid} -> {ended['pid']!r}",
     )
+    check(
+        _is_int(ended["cpu_ms"]) and ended["cpu_ms"] >= last["cpu_ms"],
+        f"结束时的 cpu_ms 应是整数且不小于运行中最后一次采样"
+        f"（Windows 计时粒度 15.6ms，不要求逐次递增）："
+        f"运行中 {last['cpu_ms']!r} -> 结束 {ended['cpu_ms']!r}",
+    )
+    check(
+        _is_number(ended["peak_rss_mb"]) and ended["peak_rss_mb"] >= first["peak_rss_mb"],
+        f"结束时的 peak_rss_mb 不应小于运行中采样（峰值只增不减）："
+        f"{first['peak_rss_mb']!r} -> {ended['peak_rss_mb']!r}",
+    )
 
 
 def case_ended_state_detail():
@@ -638,8 +649,14 @@ def case_timeout_distinct_from_failed():
     last = detail.get("last_result")
     check(
         isinstance(last, dict) and last.get("ok") is False,
-        f"超时也要按现有形状给 last_result（ok:false）：{last!r}",
+        f"超时也要按现有形状给 last_result（ok:false，不能留 null 或上一次的值）：{last!r}",
     )
+    check(
+        set(last) == {"ok", "run_id", "duration_ms"},
+        f"超时的 last_result 形状要与现有一致，键恰好 {{ok, run_id, duration_ms}}：{sorted(last)}",
+    )
+    # 注意：超时与 WorkerError 的 last_result 内容都可能带上空值，**类别只能看 state/status**，
+    # 所以下面只钉「形状 + ok:false」，不断言 run_id / duration_ms 的具体取值。
 
     # 同一平台上再跑一张会失败的图：两种取值必须真的不同
     failed = _submit("timeout", _flow("Boom", name="对照 failed 图"))
