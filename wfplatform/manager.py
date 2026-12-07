@@ -1,6 +1,10 @@
 """图的注册表与生命周期：UUID -> 常驻子进程、状态机、串行执行、删除与恢复。
 
 状态机：pending -> initializing -> ready | error。
+另有专门的运行状态（详情接口的 ``run`` 字段）：idle / running / ended / failed /
+timeout，记录最近一次 run 的开始时间、用时与子进程用量。执行超时走单独的
+``RunTimeout`` 类型，与运行期失败分成两个取值；超时照旧把 ``GRAPH.status``
+置 error（节点报错仍是 200 + ok:false、图仍 ready）。
 同一张图的 run 用一把锁串行排队（不同图各走各的子进程，互不影响）；
 子进程超时、崩溃、协议异常都会把图置 error，不会静默继续。
 每张图有独立工作区 ``<WORKSPACE_DIR>/<uuid>/``，作为引擎 ``${workspace}`` 注入。
@@ -10,10 +14,12 @@
 
 import sys
 import threading
+import time
+from datetime import datetime
 
 from . import config, runs
 from .store import Store, StoreError, normalize_uuid
-from .worker import Worker, WorkerError, scrub
+from .worker import RunTimeout, Worker, WorkerError, scrub
 
 
 class ManagerError(Exception):
@@ -43,6 +49,17 @@ class _Graph:
         self.error = None
         self.worker = None
         self.last_result = None
+        # 最近一次运行（详情接口的 run 字段）：idle / running / ended / failed / timeout。
+        # 刻意只在内存里：平台重启后一律回到 idle + 全 null（不从磁盘恢复「上次结果」，
+        # 历史由 /runs 的运行记录提供）。
+        self.run_state = "idle"
+        self.run_started_at = None  # 带时区的 ISO 8601
+        self.run_started = None  # time.perf_counter()，running 时用来算「到现在为止」
+        self.run_elapsed_ms = None
+        self.run_pid = None
+        self.run_cpu_ms = None
+        self.run_peak_rss_mb = None
+        self.run_worker = None  # 正在跑的那个子进程句柄（采样按它取）
         self.lock = threading.Lock()  # 同图 run 串行
         self.init_event = threading.Event()
         self.init_started = False
@@ -60,6 +77,32 @@ class _Graph:
         if self.last_result is not None:
             data["last_result"] = dict(self.last_result)
         return data
+
+    def run_info(self):
+        """详情接口的 ``run`` 字段（六个键）：状态、开始时间、用时、用量。
+
+        ``running`` 时 ``elapsed_ms`` 是「到现在为止」的用时（每次请求现算），资源读
+        子进程采样线程的最近一次结果；取不到就是 ``None``，不造 0、不估算。
+        """
+        if self.run_state == "running":
+            worker = self.run_worker
+            sample = worker.resources() if worker is not None else {}
+            return {
+                "state": "running",
+                "started_at": self.run_started_at,
+                "elapsed_ms": _elapsed_ms(self.run_started),
+                "pid": self.run_pid,
+                "cpu_ms": sample.get("cpu_ms", self.run_cpu_ms),
+                "peak_rss_mb": sample.get("peak_rss_mb", self.run_peak_rss_mb),
+            }
+        return {
+            "state": self.run_state,
+            "started_at": self.run_started_at,
+            "elapsed_ms": self.run_elapsed_ms,
+            "pid": self.run_pid,
+            "cpu_ms": self.run_cpu_ms,
+            "peak_rss_mb": self.run_peak_rss_mb,
+        }
 
 
 class Manager:
@@ -90,6 +133,10 @@ class Manager:
 
     def get(self, graph_uuid):
         return self._find(graph_uuid).meta()
+
+    def run_info(self, graph_uuid):
+        """一张图的 ``run`` 字段；未知 UUID 抛 :class:`NotFound`（与详情接口同口径）。"""
+        return self._find(graph_uuid).run_info()
 
     # -- 提交 / 执行 / 删除 ----------------------------------------------
     def submit(self, zip_path, name=""):
@@ -124,11 +171,29 @@ class Manager:
                 status = graph.status
             if status != "ready" or worker is None:
                 raise GraphError(error or "图未就绪")
+            # 先开始采样再公开 running：接口不会看到「running 但资源还没采到」
+            worker.begin_run()
+            self._run_begin(graph, worker)
             try:
                 result = worker.run()
-            except WorkerError as exc:
+            except RunTimeout as exc:
+                # 执行超时：与运行期失败是两个状态，但图照现行为置 error
+                self._run_settle(graph, worker, "timeout")
                 self._run_failed(graph, worker, str(exc))
                 raise GraphError(str(exc)) from exc
+            except WorkerError as exc:
+                self._run_settle(graph, worker, "failed")
+                self._run_failed(graph, worker, str(exc))
+                raise GraphError(str(exc)) from exc
+            except BaseException:
+                # 协议/内部异常也不能把 run 状态挂在 running 上
+                self._run_settle(graph, worker, "failed")
+                raise
+            else:
+                # 节点报错是 200 + ok:false（图仍 ready），但这一轮算 failed
+                self._run_settle(
+                    graph, worker, "ended" if result.get("ok") else "failed"
+                )
             finally:
                 # 清理必须在同图锁内：锁一放，下一轮就可能开始往同一目录写。
                 self._trim_runs(graph.uuid)
@@ -300,6 +365,38 @@ class Manager:
         if status != "ready":
             raise GraphError(error or "图初始化失败")
 
+    # -- 运行状态与用量 --------------------------------------------------
+    def _run_begin(self, graph, worker):
+        """一轮开始：记开始时刻与子进程 pid；资源从 None 起（采样线程会填）。"""
+        with self._lock:
+            if graph.removed:
+                return
+            graph.run_state = "running"
+            graph.run_started_at = _now_iso()
+            graph.run_started = time.perf_counter()
+            graph.run_elapsed_ms = None
+            graph.run_pid = worker.pid
+            graph.run_cpu_ms = None
+            graph.run_peak_rss_mb = None
+            graph.run_worker = worker
+
+    def _run_settle(self, graph, worker, state):
+        """一轮结束：记总用时与最后一组用量；``state`` 是 ended / failed / timeout。"""
+        elapsed = _elapsed_ms(graph.run_started)
+        sample = worker.resources()
+        with self._lock:
+            if graph.removed:
+                return
+            graph.run_state = state
+            graph.run_elapsed_ms = elapsed
+            graph.run_worker = None
+            if sample.get("cpu_ms") is not None:
+                graph.run_cpu_ms = sample["cpu_ms"]
+            if sample.get("peak_rss_mb") is not None:
+                graph.run_peak_rss_mb = sample["peak_rss_mb"]
+            if graph.run_pid is None:
+                graph.run_pid = worker.pid
+
     def _redact(self, graph, payload):
         """出口兜底：即使子进程侧漏了，也按图目录与工作区再抹一遍路径。"""
         base_dir = self.store.graph_dir(graph.uuid)
@@ -312,15 +409,25 @@ class Manager:
                 node["error"] = scrub(node["error"], base_dir, workspace)
 
     def _run_failed(self, graph, worker, message):
-        """执行失败：只有图还在、worker 还是它时才收尾，被 delete/close 接管的交给对方。"""
+        """执行失败：置 error、记一份失败摘要；图被 delete/close 接管时什么都不改。
+
+        这里不看 ``graph.worker`` 还是不是它：子进程被父进程 kill 掉时，读线程会
+        先一步把图置成「意外退出」，超时的文案必须盖回「执行超时（N 秒）」。
+        """
         with self._lock:
-            ours = not graph.removed and graph.worker is worker
-            if ours:
+            if graph.removed:
+                return
+            if graph.worker is worker:
                 graph.worker = None
-                graph.status = "error"
-                graph.error = message
-        if ours:
-            worker.stop()
+            graph.status = "error"
+            graph.error = message
+            # 这一轮没有结构化结果（超时 / 子进程异常），摘要按失败记
+            graph.last_result = {
+                "ok": False,
+                "run_id": None,
+                "duration_ms": None,
+            }
+        worker.stop()
 
     def _discard_worker(self, graph, worker):
         with self._lock:
@@ -394,6 +501,23 @@ class Manager:
 def _reason(exc):
     """日志里的短原因：只取系统错误文案，不带路径。"""
     return getattr(exc, "strerror", None) or type(exc).__name__
+
+
+def _now_iso():
+    """带时区的 ISO 8601（本机时区，毫秒精度）；未跑过时接口给的是 null。"""
+    return datetime.now().astimezone().isoformat(timespec="milliseconds")
+
+
+def _elapsed_ms(started):
+    """从 :func:`time.perf_counter` 起点到现在的毫秒数；没起点返回 ``None``。
+
+    用 ``perf_counter`` 而不是 ``monotonic``：Windows 上 Python 3.12 的
+    ``monotonic`` 只有 ~15.6 毫秒粒度，比这短的一轮会被算成 0。四舍五入到整毫秒，
+    亚毫秒的一轮读作 0 也是对的（不补非零初值，也不从别处估一个来「看起来有值」）。
+    """
+    if started is None:
+        return None
+    return int(round((time.perf_counter() - started) * 1000))
 
 
 def _log(message):

@@ -2,6 +2,8 @@
 
 所有错误统一返回 ``{"ok": false, "error": "..."}``，文案不带宿主机路径。
 同一张图的 run 由 manager 的锁串行排队，HTTP 并发不会绕过它。
+详情接口在现有字段之外多一个 ``run``（方案 A 的进程层状态与资源）：它是唯一带
+``run`` 的接口，取值由 manager 现算，采样不阻塞请求。
 运行记录与图定义是只读派生数据：运行记录经 ``wfplatform.runs`` 读
 ``<RUNS_DIR>/<uuid>/<run_id>.json``（目录/排序/游标都在那里），
 ``flow`` 直接回磁盘上的 flow.json，都不碰 manager 的状态；两者都在读出口脱敏。
@@ -161,6 +163,7 @@ class PlatformHandler(BaseHTTPRequestHandler):
     def _get_graph(self, graph_uuid):
         try:
             meta = self.server.manager.get(graph_uuid)
+            run = self.server.manager.run_info(graph_uuid)
         except NotFound as exc:
             return self._reject(404, str(exc))
         self._json(
@@ -172,6 +175,7 @@ class PlatformHandler(BaseHTTPRequestHandler):
                 "status": meta["status"],
                 "error": meta.get("error"),
                 "last_result": meta.get("last_result"),
+                "run": run,
             },
         )
 
