@@ -511,6 +511,60 @@ def case_error_text_keeps_prefix_context():
     )
 
 
+def _scrub():
+    """拿到读出口的脱敏函数（与平台同源的那一份）。"""
+    root = str(PLATFORM_ROOT)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from wfplatform.worker import scrub as scrub_fn
+
+    return scrub_fn
+
+
+def case_scrub_boundary_match():
+    r"""脱敏要按目录边界匹配：前缀相同的兄弟目录不许产出半截壳（<home>ang\data.csv）。
+
+    当前红在「占位符统一 + 边界匹配」未落地（现版 scrub 给 `<路径>` 且是裸字符串替换）。
+    """
+    scrub = _scrub()
+    state = _platform()
+    base_dir = state["data"] / "graphs" / "00000000-0000-0000-0000-000000000000"
+    workspace_dir = state["data"] / "workspace-probe"
+    home = str(Path.home())  # 本机是 C:\Users\zh
+
+    sibling = home + "ang\\data.csv"          # C:\Users\zhang\data.csv：前缀相同、不是主目录
+    bare_root = home                            # C:\Users\zh（无尾分隔符）
+    child = home + "\\proj"                    # C:\Users\zh\proj
+    other_drive = "D:\\Users\\zh\\x"       # 盘符不同，不算主目录
+
+    got = scrub(sibling, base_dir, workspace_dir)
+    check(
+        got == "<path>",
+        f"前缀相同的兄弟目录必须整段换成 <path>，不许留半截壳：{sibling!r} -> {got!r}"
+        f"（漏一半比不脱敏更危险：看着像脱敏过、其实泄漏了剩下的 ang\\data.csv）",
+    )
+    check("ang" not in got, f"半截壳泄漏了剩余路径：{got!r}")
+
+    got = scrub(bare_root, base_dir, workspace_dir)
+    check(
+        got == "<home>",
+        f"主目录本身应换成 <home>：{bare_root!r} -> {got!r}",
+    )
+
+    got = scrub(child, base_dir, workspace_dir)
+    check(
+        got == "<home>/proj",
+        f"主目录下的路径应换成 <home>/proj：{child!r} -> {got!r}",
+    )
+
+    got = scrub(other_drive, base_dir, workspace_dir)
+    check(
+        got == "<path>",
+        f"别的盘符下的同名路径不算主目录，应换 <path>：{other_drive!r} -> {got!r}",
+    )
+    check("Users" not in got, f"盘符路径不许留原名片段：{got!r}")
+
+
 CASES = [
     ("/runs：缺 run_id 的记录被跳过，不 500", case_runs_skips_missing_run_id),
     ("/runs：started_at 不可解析/非字符串被跳过", case_runs_skips_bad_started_at),
@@ -521,6 +575,7 @@ CASES = [
     ("图名 C:\\x\\报表 在列表与详情里一字不改", case_graph_name_untouched),
     ("读出口不再出现旧占位符 <路径>", case_old_placeholder_never_appears),
     ("错误文案里的路径带 <workspace> 前缀", case_error_text_keeps_prefix_context),
+    ("脱敏按目录边界匹配：C:\\Users\\zhang 不许留半截壳", case_scrub_boundary_match),
 ]
 
 
