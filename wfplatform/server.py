@@ -8,7 +8,13 @@
 状态、同一个 :meth:`Manager.run_info`，只有详情接口的组装方式保持原样。
 运行记录与图定义是只读派生数据：运行记录经 ``wfplatform.runs`` 读
 ``<RUNS_DIR>/<uuid>/<run_id>.json``（目录/排序/游标都在那里），
-``flow`` 直接回磁盘上的 flow.json，都不碰 manager 的状态；两者都在读出口脱敏。
+``flow`` 直接回磁盘上的 flow.json，都不碰 manager 的状态。
+
+**读出口脱敏两层**：路由侧精修（``/runs``、``/flow`` 知道图目录与工作区，能给
+``<graph>`` / ``<workspace>``）→ ``_json()`` 对所有 ``/api`` 响应按通用规则再兜一遍
+（``<studio>`` / ``<home>`` / ``<path>``）。词表只有一份（:mod:`wfplatform.redact`），
+脱敏幂等，所以两层不会互相降级；表在 :data:`wfplatform.routes.API_ROUTES`，派发就按
+它来，不会出现“这个接口过了那个没过”。
 """
 
 import json
@@ -20,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import config, runs
+from . import config, redact, routes, runs
 from .manager import GraphTimeout, ManagerError, NotFound
 from .store import FLOW, normalize_uuid
 
@@ -80,46 +86,13 @@ class PlatformHandler(BaseHTTPRequestHandler):
             self._reject(500, "服务器内部错误")
 
     def _api(self, method, path):
-        if path == "/api/graphs":
-            if method == "GET":
-                return self._list_graphs()
-            if method == "POST":
-                return self._create_graph()
+        """按 :data:`wfplatform.routes.API_ROUTES` 派发：清单就是实现。"""
+        hit = routes.match(method, path)
+        if not hit.allowed:
+            return self._reject(404, "接口不存在")
+        if hit.action is None:
             return self._reject(405, "不支持的请求方法")
-        prefix = "/api/graphs/"
-        if path.startswith(prefix):
-            graph_uuid, _, sub = path[len(prefix) :].partition("/")
-            if not graph_uuid:
-                return self._reject(404, "接口不存在")
-            if not sub:
-                if method == "GET":
-                    return self._get_graph(graph_uuid)
-                if method == "DELETE":
-                    return self._delete_graph(graph_uuid)
-                return self._reject(405, "不支持的请求方法")
-            if sub == "run":
-                if method != "POST":
-                    return self._reject(405, "不支持的请求方法")
-                return self._run_graph(graph_uuid)
-            if sub == "init":
-                if method != "POST":
-                    return self._reject(405, "不支持的请求方法")
-                return self._init_graph(graph_uuid)
-            if sub == "runs":
-                if method == "GET":
-                    return self._list_runs(graph_uuid)
-                if method == "DELETE":
-                    return self._clear_runs(graph_uuid)
-                return self._reject(405, "不支持的请求方法")
-            if sub == "flow":
-                if method != "GET":
-                    return self._reject(405, "不支持的请求方法")
-                return self._get_flow(graph_uuid)
-            if sub.startswith("runs/") and len(sub) > len("runs/"):
-                if method != "GET":
-                    return self._reject(405, "不支持的请求方法")
-                return self._get_run(graph_uuid, sub[len("runs/") :])
-        self._reject(404, "接口不存在")
+        return getattr(self, "_" + hit.action)(**hit.params)
 
     # -- API -------------------------------------------------------------
     def _list_graphs(self):
@@ -134,6 +107,9 @@ class PlatformHandler(BaseHTTPRequestHandler):
         留在 ready 的图上）；没跑过时 ``last_result`` 是 ``None``，形状让前端不必
         分支判断。图的个数不变：万一是列表快照之后被删掉的图，按「已经不存在」
         跳过，而不是回一条半截数据。
+
+        图名按脱敏裁定原样返回：``_raw_name`` 把 ``name`` 标成 ``redact.Raw``，
+        统一出口不会再动它。
         """
         graphs = []
         for item in self.server.manager.list():
@@ -142,15 +118,17 @@ class PlatformHandler(BaseHTTPRequestHandler):
             except NotFound:  # 快照后被删：当作不存在
                 continue
             graphs.append(
-                {
-                    "uuid": item["uuid"],
-                    "name": item["name"],
-                    "created_at": item["created_at"],
-                    "status": item["status"],
-                    "error": item.get("error") if item["status"] == "error" else None,
-                    "last_result": item.get("last_result"),
-                    "run": run,
-                }
+                _raw_name(
+                    {
+                        "uuid": item["uuid"],
+                        "name": item["name"],
+                        "created_at": item["created_at"],
+                        "status": item["status"],
+                        "error": item.get("error") if item["status"] == "error" else None,
+                        "last_result": item.get("last_result"),
+                        "run": run,
+                    }
+                )
             )
         self._json(200, graphs)
 
@@ -190,15 +168,17 @@ class PlatformHandler(BaseHTTPRequestHandler):
             return self._reject(404, str(exc))
         self._json(
             200,
-            {
-                "uuid": meta["uuid"],
-                "name": meta["name"],
-                "created_at": meta["created_at"],
-                "status": meta["status"],
-                "error": meta.get("error"),
-                "last_result": meta.get("last_result"),
-                "run": run,
-            },
+            _raw_name(
+                {
+                    "uuid": meta["uuid"],
+                    "name": meta["name"],
+                    "created_at": meta["created_at"],
+                    "status": meta["status"],
+                    "error": meta.get("error"),
+                    "last_result": meta.get("last_result"),
+                    "run": run,
+                }
+            ),
         )
 
     def _run_graph(self, graph_uuid):
@@ -223,7 +203,7 @@ class PlatformHandler(BaseHTTPRequestHandler):
             return self._reject(404, str(exc))
         except ManagerError as exc:
             return self._reject(409, str(exc))
-        self._json(200, meta)
+        self._json(200, _raw_name(meta))
 
     def _delete_graph(self, graph_uuid):
         try:
@@ -252,13 +232,8 @@ class PlatformHandler(BaseHTTPRequestHandler):
         directory = _runs_dir(graph_uuid)
         if directory is None:
             return self._json(200, [])
-        base_dir, workspace = _run_roots(self.server.manager, graph_uuid)
-        self._json(
-            200,
-            runs.summaries(
-                directory, limit, before, scrub=runs.redactor(base_dir, workspace)
-            ),
-        )
+        scrub = self._refined_scrub(graph_uuid)
+        self._json(200, runs.summaries(directory, limit, before, scrub=scrub))
 
     def _get_run(self, graph_uuid, run_id):
         """单条完整记录；未知、坏文件、``run_id`` 不合形一律 404。"""
@@ -267,10 +242,8 @@ class PlatformHandler(BaseHTTPRequestHandler):
         record = None
         directory = _runs_dir(graph_uuid)
         if directory is not None:
-            base_dir, workspace = _run_roots(self.server.manager, graph_uuid)
-            record = runs.find(
-                directory, run_id, scrub=runs.redactor(base_dir, workspace)
-            )
+            scrub = self._refined_scrub(graph_uuid)
+            record = runs.find(directory, run_id, scrub=scrub)
         if record is None:
             return self._reject(404, "没有这条运行记录")
         self._json(200, record)
@@ -295,6 +268,15 @@ class PlatformHandler(BaseHTTPRequestHandler):
 
     # -- 图定义（静态大对象，与状态轮询分开） ----------------------------
     def _get_flow(self, graph_uuid):
+        """图定义本体：与 ``/runs`` 同一个读出口脱敏（词表在 :mod:`wfplatform.redact`）。
+
+        ``flow.json`` 里可能写着插件目录、``env`` 里的路径、节点 ``config`` 里的
+        数据文件路径，所以只换字符串里的路径片段；键名、数字、布尔与 ``null`` 不动，
+        节点 / 连线 / ``env`` 键集保持原样。
+
+        脱敏失败不许把 ``/flow`` 弄挂：退回未脱敏原文（与改动前一致）并记一条
+        平台日志——图定义是只读派生数据，能读出来比干净更重要。
+        """
         if not self._require_graph(graph_uuid):
             return
         directory = self.server.manager.store.graph_dir(graph_uuid)
@@ -310,6 +292,14 @@ class PlatformHandler(BaseHTTPRequestHandler):
             flow = json.loads(data.decode("utf-8-sig"))
         except ValueError:  # 含 UnicodeDecodeError
             return self._reject(500, "图定义不是合法的 JSON")
+        flow = _raw_name(flow)  # 图名先标住：脱敏只换字符串里的路径片段
+        base_dir, workspace = _scrub_roots(self.server.manager, graph_uuid)
+        try:
+            flow = redact.scrub_json(flow, redact.redactor(base_dir, workspace))
+        except Exception as exc:  # 精修失败只降级：统一出口还会按通用规则再兜一次
+            self.log_message(
+                "[平台] /flow 精修脱敏失败，已退回原样：%s", type(exc).__name__
+            )
         self._json(200, flow)
 
     def _require_graph(self, graph_uuid):
@@ -358,7 +348,7 @@ class PlatformHandler(BaseHTTPRequestHandler):
         return b"".join(chunks)
 
     def _json(self, status, payload):
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(self._scrub(payload), ensure_ascii=False).encode("utf-8")
         try:
             self.send_response(status)
             self.send_header("Content-Type", JSON_TYPE)
@@ -368,6 +358,44 @@ class PlatformHandler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
         except OSError:
             pass
+
+    def _scrub(self, payload):
+        """统一读出口兜底：所有 ``/api`` 响应序列化前都过一遍脱敏词表。
+
+        路由侧先做精修（``/runs``、``/flow`` 知道图目录与工作区，能给出
+        ``<graph>`` / ``<workspace>``），这里只补通用规则（仓库根 ``<studio>``、
+        主目录 ``<home>``、其余盘符 / UNC → ``<path>``）。脱敏是幂等的：占位符里
+        没有路径特征，第二遍不动第一遍的成果，``<workspace>/data.csv`` 不会被
+        降级成 ``<path>``。只换字符串值，键名 / 数字 / 布尔 / ``null`` 不动。
+
+        脱敏出错一律降级：原样返回 + 一条平台日志，绝不因为脱敏把接口弄挂。
+        """
+        try:
+            return redact.scrub_json(payload)
+        except Exception as exc:
+            self.log_message("[平台] 响应脱敏失败，已原样返回：%s", type(exc).__name__)
+            return payload
+
+    def _refined_scrub(self, graph_uuid):
+        """路由侧精修脱敏：绑好这张图的目录与工作区，给 ``/runs`` 两个接口用。
+
+        只有这两个路由知道 ``<graph>`` / ``<workspace>`` 指哪儿；统一出口只有通用
+        规则，所以精修必须先在这里做，否则列表里的路径会被降级成 ``<path>``。
+        单个字符串脱敏失败只丢精修（返回原文），不让整个列表 / 详情 500。
+        """
+        base_dir, workspace = _scrub_roots(self.server.manager, graph_uuid)
+        refine = redact.redactor(base_dir, workspace)
+
+        def scrub(text):
+            try:
+                return refine(text)
+            except Exception as exc:
+                self.log_message(
+                    "[平台] 运行记录脱敏失败，该字符串原样返回：%s", type(exc).__name__
+                )
+                return text
+
+        return scrub
 
     def _reject(self, status, message, code=None):
         """错误响应：给 ``code`` 时才多一个机器可读的键，没给时形状与原来逐字节一致。"""
@@ -387,9 +415,18 @@ def _runs_dir(graph_uuid):
     return None if key is None else runs.dir_for(key)
 
 
-def _run_roots(manager, graph_uuid):
-    """读出口脱敏用的两个前缀：图目录与工作区（与 manager 出口兜底同源）。"""
+def _scrub_roots(manager, graph_uuid):
+    """脱敏用的两个前缀：图目录与工作区（与 manager 出口兜底同源）。"""
     return manager.store.graph_dir(graph_uuid), manager.store.workspace_dir(graph_uuid)
+
+
+def _raw_name(payload):
+    """把 ``name`` 标成“别再脱敏”：图名是用户写的数据，按裁定原样返回。"""
+    if not isinstance(payload, dict) or not isinstance(payload.get("name"), str):
+        return payload
+    marked = dict(payload)
+    marked["name"] = redact.Raw(payload["name"])
+    return marked
 
 
 def _run_limit(value):
