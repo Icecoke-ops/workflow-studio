@@ -38,6 +38,10 @@ _ABS_PATH = re.compile(
     r"(?:(?<![A-Za-z0-9+.-])[A-Za-z]:[\\/]|\\\\|(?<![:>])//|~/)[^\s'\"<>|，。；：）]*"
 )
 
+# 连续分隔符收成一个（``proj\\plugins`` 这种双写路径也一起收）。
+# 只在“命中已知根”那条分支里用：普通文本和 ``_ABS_PATH`` 的兜底一个字不动。
+_SEP_RUN = re.compile(r"[\\/]+")
+
 
 class Raw(str):
     """标记：“这段文本已经定稿，别脱敏”（图名是用户写的数据，不该被改写）。
@@ -75,10 +79,24 @@ def scrub_paths(text, graph_dir=None, workspace_dir=None):
         plain = str(root)
         escaped = plain.replace(os.sep, os.sep * 2)  # OSError 文案会双写反斜杠
         for form in (escaped, plain):
-            text = text.replace(form + os.sep * 2, name + "/")
-            text = text.replace(form + os.sep, name + "/")
-            text = text.replace(form, name)
+            text = _replace_root(text, form, name)
     return _ABS_PATH.sub("<path>", text)
+
+
+def _replace_root(text, form, name):
+    r"""把一个已知根换成带名字的占位符，并把**它后面那段路径**的分隔符统一成 ``/``。
+
+    ``<home>/proj\plugins`` 这种半截 ``/`` 半截 ``\`` 只是显示难看，跟磁盘上的真实值
+    没关系，所以在替换的同一处顺手收干净：连续分隔符也收成一个。只有“确实命中了
+    已知根、后面紧跟分隔符”才动——普通字符串、图名（:class:`Raw`）、以及
+    ``_ABS_PATH`` 兜底换成 ``<path>`` 的整段都不做任何改写。
+    """
+
+    def tighten(match):
+        return name + "/" + _SEP_RUN.sub("/", match.group(1))
+
+    pattern = re.compile(re.escape(form) + r"[\\/]+([^\s'\"<>|，。；：）]*)")
+    return pattern.sub(tighten, text).replace(form, name)
 
 
 def scrub_json(value, scrub=None):
