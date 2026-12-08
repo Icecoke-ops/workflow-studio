@@ -59,6 +59,7 @@ python -m wfplatform delete <uuid>
 - 只允许来源 IP 在白名单里的请求（默认仅 `127.0.0.1`、`::1`，支持 CIDR），否则 `403`；**只校验 IP，不校验端口**，也没有 token。
 - 错误统一 `{"ok": false, "error": "<文案>"}` + 状态码；**成功响应形状各不相同**，注意有的没有 `ok` 包装：`GET /api/graphs` 与 `GET /api/graphs/{uuid}/runs` 是裸数组，`/runs/{run_id}` 与 `/flow` 是裸对象。
 - 请求 / 响应都是 UTF-8 JSON；只有 `POST /api/graphs` 的 body 是 zip 原始字节。
+- **所有 `/api` 响应都不含宿主机绝对路径**（平台自己产生的文案与回读内容：错误文案、运行结果、运行记录、`flow.json`）：落在图目录 / 工作区里的路径换成语义化占位符 `<graph>` / `<workspace>`，其余已知根是 `<studio>` / `<home>`，未知的盘符或 UNC 路径**整段**换成 `<path>`（不保留剩余片段）；已知根按目录边界匹配，前缀相同的兄弟目录不会被误认（整段 `<path>`）。占位符之后的路径分隔符一律 `/`，不会出现 `<home>/proj\plugins` 这种混写。`flow.json` 的节点 `config`、`env` 里的本地路径同样替换，**结构与键名不变**（只换字符串值）。图的 `name` 是提交方给的显示名，**原样返回**（平台不改写它）；需要未脱敏原文请看磁盘上的文件。脱敏在响应出口统一做，路由侧只做语义化替换。
 
 ### GET /api/graphs
 
@@ -181,10 +182,7 @@ curl -sS http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc44bf82
 - `elapsed_ms`：本轮用时；`running` 时是**现算**的「到现在为止」，不缓存旧值；结束 / 超时后是定稿总时长，`idle` 时是 `null`。
 - `pid`：执行用的子进程（`idle` 时 `null`）；`cpu_ms` / `peak_rss_mb` 取自子进程用量采样。**取不到是 `null`，不是 `0`**，也不估算。
 - `timeout_s`：**只在 `state=timeout` 时**是整数秒（`RUN_TIMEOUT`，默认 `300`），其余状态一律 `null`。要判超时就认 `state` / 错误里的 `code`，别去解析错误文案拿这个值。
-- 三种结束状态分得很清楚：
-  - `ended`：跑完且 `ok:true`，图仍 `ready`；
-  - `failed`：本轮没成功。**节点报错**是 `200 + ok:false`（图仍 `ready`，`last_result.ok=false`）；**worker 崩溃 / 协议异常**是图置 `error` + `409`；
-  - `timeout`：超过 `RUN_TIMEOUT`，图**置 `error`**，`409` 且带 `code:"run_timeout"`。
+- 结束状态：`ended` 是最近一轮 `ok:true`；`failed` 是 `ok:false`，其中**节点报错**与**执行期崩溃**的图状态不同；`timeout` 是超过 `RUN_TIMEOUT`。本轮结果 → HTTP 码、图 `status`、`code` 的对应见 `POST /api/graphs/{uuid}/run` 的对照表。
 - `run` 只在内存里：平台重启后所有图回到 `pending`，`run` 一律 `idle`、其余键 `null`，**不从磁盘恢复**「上次跑成什么样」。
 - `run` 和 `/runs` 的运行记录不是一回事：`run` 是内存里的**最近一轮**、一张图一份、重启回 `idle`；记录是**每轮一个文件**、由 `hooks/run_log` 钩子写。超时 / 强杀那一轮 `run.state` 会变成 `timeout` / `failed`，却**不产生记录**。资源字段（`cpu_ms` / `peak_rss_mb`）**只有 `run` 里有**，§10 的运行记录不记资源。要看历史用 `GET /api/graphs/{uuid}/runs`。
 
@@ -269,15 +267,15 @@ curl -sS -X POST http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc
   "uuid": "4ef520f8-84d7-4d72-9b18-a850fc44bf82",
   "ok": false,
   "flow": {"name": "平台最小示例：读 CSV 选列写回", "run_id": "20261201-102637-f7c0", "engine": "0.8.1", "started_at": "2026-12-01T10:26:37.058+08:00", "finished_at": "2026-12-01T10:26:37.680+08:00", "duration_ms": 622.5},
-  "errors": ["节点 load（dataio.LoadCSV）执行失败：[Errno 2] No such file or directory: '/data.csv'"],
+  "errors": ["节点 load（dataio.LoadCSV）执行失败：[Errno 2] No such file or directory: '<workspace>/data.csv'"],
   "order": ["load", "select", "save"],
   "nodes": [
-    {"id": "load", "component": "dataio.LoadCSV", "ms": 0.0, "outputs": {}, "error": "节点 load（dataio.LoadCSV）执行失败：[Errno 2] No such file or directory: '/data.csv'"}
+    {"id": "load", "component": "dataio.LoadCSV", "ms": 0.0, "outputs": {}, "error": "节点 load（dataio.LoadCSV）执行失败：[Errno 2] No such file or directory: '<workspace>/data.csv'"}
   ]
 }
 ```
 
-错误文案里不会出现宿主机绝对路径：工作区 / 图目录前缀会被去掉，其余盘符或 UNC 路径显示为 `<路径>`（示例里的 `/data.csv` 就是去掉工作区前缀后的剩余部分）。
+错误文案里同样不出现宿主机绝对路径，用的是 §3 那一套占位符：示例里的工作区路径现在是 `<workspace>/data.csv`——以前是剥掉工作区前缀只留 `/data.csv`，那样看不出是哪个目录下的。
 
 错误码：
 
@@ -288,6 +286,15 @@ curl -sS -X POST http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc
 | `409` | `{"ok":false,"error":"<原因>"}` | 其余 409：图处于 `error`（`图未就绪` / `图处于错误状态` / 失败原文）、初始化失败或初始化超时、worker 崩溃（`执行子进程意外退出（...）`）、结果序列化失败 |
 
 - **只有执行超时带 `code`**，其它 409（`图未就绪` / `图处于错误状态` / 初始化失败 / 崩溃 / 序列化失败）都没有这个键。调用方判超时认 `code == "run_timeout"`，**不许匹配 `error` 文案**：同一个 409 还承载别的失败，文案里的 `300 秒` 也会跟着 `RUN_TIMEOUT` 变。
+
+本轮落在哪一层，比错误码本身更容易踩：
+
+| 本轮结果 | HTTP | `run.state` | 图 `status` | `code` |
+|---|---|---|---|---|
+| **节点报错**（`ok:false`） | `200` | `failed` | 仍 `ready` | 没有 |
+| **worker 崩溃 / 协议异常 / 结果序列化失败 / 执行超时** | `409` | `failed`（超时是 `timeout`） | `error` | 只有超时是 `"run_timeout"` |
+
+判断只看 `run.state` / 图 `status` / `code`，不要解析 `error` 文案。
 
 ### 结果大小上限
 
@@ -364,7 +371,7 @@ curl -sS 'http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc44bf82/
 - 记录目录不存在（没跑过，或被强杀那一轮没落文件）是**空数组 `[]`**，不是错误。
 - 坏记录（不是 JSON、不是对象）**跳过**，不会因为一条坏文件回 `500`。
 - 历史不保证永久：每轮 `run` 结束后按 `RUN_LOG_RETENTION_DAYS=90` 天、每图 `RUN_LOG_MAX_RECORDS=5000` 条清理旧记录（删整份文件）。
-- 读出口**已脱敏**：路径换成 `<graph>` / `<workspace>` / `<studio>` / `<home>` / `<path>` 这类占位符。
+- 读出口已脱敏（词表见 §3 开头的平台级约定）：这个接口知道图目录与工作区，能给到 `<graph>` / `<workspace>` 这样的语义化占位符。
 - 图不存在：`404` + `{"ok":false,"error":"图不存在"}`。
 
 ### GET /api/graphs/{uuid}/runs/{run_id}
@@ -395,7 +402,7 @@ curl -sS http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc44bf82/r
 ```
 
 - `output` 只记**末端节点**（出度为 0）的 `端口 → 预览字符串`，每个预览截到 600 字符，被截过的记录 `truncated=true`。
-- `input.env` 里的密钥类键（`token` / `secret` / `password` / `credential` / `api_key` 等）**落盘时已换成 `"<redacted>"`**；路径则在这个读出口才脱敏（见上）。
+- `input.env` 里的密钥类键（`token` / `secret` / `password` / `credential` / `api_key` 等）**落盘时已换成 `"<redacted>"`**；路径则在这个读出口才脱敏（见 §3）。
 - 未知 `run_id`、记录文件坏掉、`run_id` 不合形（含 `/`、`..`、超长）一律 `404` + `{"ok":false,"error":"没有这条运行记录"}`。
 - 图不存在：`404` + `{"ok":false,"error":"图不存在"}`。
 - v1 边界：执行超时或子进程被强杀那一轮**不会产生记录**（钩子的 `finally` 来不及跑），只能从 `run.state`（`timeout` / `failed`）看到。
@@ -422,7 +429,7 @@ curl -sS -X DELETE http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850
 curl -sS http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc44bf82/flow
 ```
 
-`200`，**裸对象** = `flow.json` 解析后的内容。顶层就是 flow 自己的字段，没有 `ok` 包装，也不加任何平台字段：
+`200`，**裸对象** = `flow.json` 解析后的内容（字符串里的路径已换成占位符，**字段与结构不变**）。顶层就是 flow 自己的字段，没有 `ok` 包装，也不加任何平台字段：
 
 ```json
 {
@@ -439,7 +446,7 @@ curl -sS http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc44bf82/f
 - 图不存在：`404` + `{"ok":false,"error":"图不存在"}`；图目录里没有 `flow.json`：`404` + `{"ok":false,"error":"图定义不存在"}`。
 - 读不出来：`500` + `{"ok":false,"error":"图定义读取失败"}`；内容不是合法 JSON：`500` + `{"ok":false,"error":"图定义不是合法的 JSON"}`。
 - 只读，没有写接口：改图只能删掉重发（§8）。
-- ⚠️ 这个接口**原样回文件内容，不做路径脱敏**：它和运行记录那两个接口不同——`flow.json` 里若写着本机绝对路径（插件目录、`env` 里的路径、节点 `config` 里的本地路径），会原样出现在响应里。
+- 读出口已脱敏，与 `/runs` 同口径（见 §3）：回的是**脱敏副本**，不等于磁盘上 `flow.json` 的字节；需要原始内容就看磁盘上的文件，平台不提供未脱敏版本。
 
 ### 其它
 
