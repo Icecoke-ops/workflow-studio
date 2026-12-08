@@ -4,9 +4,10 @@
 不按实现写。实现没到位就 SKIP，理由写明在等谁。
 
 覆盖：
-1. `run` 字段形状：键恰好 `{state, started_at, elapsed_ms, pid, cpu_ms, peak_rss_mb}`，
+1. `run` 字段形状：键恰好 `{state, started_at, elapsed_ms, pid, cpu_ms, peak_rss_mb, timeout_s}`
+   （`timeout_s` 只在 `state=="timeout"` 时是正整数秒，其余状态一律 `null`），
    现有字段一个不少；
-2. 状态机：没跑过 `idle`（五个细节全 null）→ 跑的过程中 `running`（`elapsed_ms` 递增、
+2. 状态机：没跑过 `idle`（六个细节全 null）→ 跑的过程中 `running`（`elapsed_ms` 递增、
    `pid` 是整数）→ 成功 `ended` / 失败 `failed` / 执行超时 `timeout`；
 3. 超时与失败必须是两个取值，不许靠 error 文案区分；
 4. 取不到资源是 `null`，不是 `0`；
@@ -46,7 +47,9 @@ from _harness import check, free_port, port_open, run_cases, skip, wait_until, w
 
 PLATFORM_ROOT = Path(os.environ.get("WF_TEST_PLATFORM_ROOT") or ROOT)
 
-RUN_KEYS = {"state", "started_at", "elapsed_ms", "pid", "cpu_ms", "peak_rss_mb"}
+RUN_KEYS = {"state", "started_at", "elapsed_ms", "pid", "cpu_ms", "peak_rss_mb", "timeout_s"}
+# 「细节字段」＝除 state 之外的六个，idle / 重启后必须全 null
+RUN_DETAIL_KEYS = ("started_at", "elapsed_ms", "pid", "cpu_ms", "peak_rss_mb", "timeout_s")
 STATES = {"idle", "running", "ended", "failed", "timeout"}
 DETAIL_KEYS = {"uuid", "name", "created_at", "status", "error", "last_result"}
 DETAIL_KEY_IN_RUN = "run"
@@ -423,7 +426,7 @@ def _is_number(value):
 # ---------------------------------------------------------------------------
 
 def case_detail_has_run_block():
-    """详情响应：现有字段一个不少、形状不变，另加 run（键恰好六个、state 取值合法）。"""
+    """详情响应：现有字段一个不少、形状不变，另加 run（键恰好七个、state 取值合法）。"""
     uuid = _require_run_state()
     detail = _detail("default", uuid)
     check(
@@ -438,7 +441,7 @@ def case_detail_has_run_block():
     block = _run_block(detail)
     check(
         set(block) == RUN_KEYS,
-        f"run 的键应恰好 {sorted(RUN_KEYS)}，实际 {sorted(block)}",
+        f"run 的键应恰好 {sorted(RUN_KEYS)}（含 timeout_s），实际 {sorted(block)}",
     )
     check(
         block["state"] in STATES,
@@ -451,11 +454,11 @@ def case_detail_has_run_block():
 # ---------------------------------------------------------------------------
 
 def case_idle_before_any_run():
-    """刚提交、还没跑过：state=idle，五个细节字段全是 null（不是 0、不是空串）。"""
+    """刚提交、还没跑过：state=idle，六个细节字段（含 timeout_s）全是 null（不是 0、不是空串）。"""
     uuid = _require_run_state()
     block = _run_block(_detail("default", uuid))
     check(block["state"] == "idle", f"没跑过应是 idle，实际 {block['state']!r}")
-    for key in ("started_at", "elapsed_ms", "pid", "cpu_ms", "peak_rss_mb"):
+    for key in RUN_DETAIL_KEYS:
         check(
             block[key] is None,
             f"没跑过时 {key} 必须是 null，实际 {block[key]!r}"
@@ -515,6 +518,10 @@ def case_running_state_and_resources():
             f"实际 {first[key]!r}",
         )
     check(_is_int(first["cpu_ms"]), f"cpu_ms 应是整数毫秒，实际 {first['cpu_ms']!r}")
+    check(
+        first["timeout_s"] is None,
+        f"running 时 timeout_s 必须是 null：{first['timeout_s']!r}",
+    )
     check(first["cpu_ms"] >= 0, f"cpu_ms 不该是负数：{first['cpu_ms']!r}")
     check(
         float(first["peak_rss_mb"]) > 0,
@@ -576,6 +583,10 @@ def case_ended_state_detail():
         set(last) == {"ok", "run_id", "duration_ms"},
         f"last_result 的键不该变：{sorted(last)}",
     )
+    check(
+        block["timeout_s"] is None,
+        f"ended 时 timeout_s 必须是 null（只有超时才给值）：{block['timeout_s']!r}",
+    )
 
 
 def case_failed_state():
@@ -599,6 +610,10 @@ def case_failed_state():
     check(
         isinstance(block["started_at"], str),
         f"失败的一轮也要记开始时间：{block['started_at']!r}",
+    )
+    check(
+        block["timeout_s"] is None,
+        f"failed 时 timeout_s 必须是 null（只有超时才给值）：{block['timeout_s']!r}",
     )
 
 
@@ -639,6 +654,15 @@ def case_timeout_distinct_from_failed():
         "超时与运行期失败必须是两个不同取值（契约：不许靠 error 文案区分）",
     )
     check(
+        _is_int(block["timeout_s"]) and block["timeout_s"] > 0,
+        f"state=timeout 时 timeout_s 应是正整数（机器可读的秒数，前端不解析文案）："
+        f"{block['timeout_s']!r}",
+    )
+    check(
+        block["timeout_s"] == 1,
+        f"timeout_s 应取 RUN_TIMEOUT（这里注入的是 1 秒），实际 {block['timeout_s']!r}",
+    )
+    check(
         detail["status"] == "error",
         f"超时后图状态照旧置 error（现有行为不变），实际 {detail['status']!r}",
     )
@@ -672,6 +696,11 @@ def case_timeout_distinct_from_failed():
         failed_block["state"] != block["state"],
         f"超时与失败在同一份响应口径里必须可区分：{block['state']!r} vs {failed_block['state']!r}",
     )
+    check(
+        failed_block["timeout_s"] is None,
+        f"同一个平台上的 failed 图，timeout_s 必须是 null（不许把上一次超时的值留下来）："
+        f"{failed_block['timeout_s']!r}",
+    )
 
 
 def case_null_after_restart():
@@ -691,7 +720,7 @@ def case_null_after_restart():
         block["state"] == "idle",
         f"重启后这一进程还没跑过这张图，state 应回到 idle，实际 {block['state']!r}",
     )
-    for key in ("started_at", "elapsed_ms", "pid", "cpu_ms", "peak_rss_mb"):
+    for key in RUN_DETAIL_KEYS:
         check(
             block[key] is None,
             f"重启后 {key} 必须是 null（不许造 0）：实际 {block[key]!r}",
@@ -779,8 +808,8 @@ def case_platform_does_not_import_hooks():
 
 
 CASES = [
-    ("详情多出 run：六键齐全，现有字段不变", case_detail_has_run_block),
-    ("没跑过：state=idle，五个细节全 null", case_idle_before_any_run),
+    ("详情多出 run：七键齐全（含 timeout_s），现有字段不变", case_detail_has_run_block),
+    ("没跑过：state=idle，六个细节全 null（含 timeout_s）", case_idle_before_any_run),
     ("跑的过程中：running + elapsed_ms 递增 + pid/cpu/内存有值", case_running_state_and_resources),
     ("跑成功：ended，last_result 形状不变", case_ended_state_detail),
     ("跑失败：failed（与超时区分）", case_failed_state),
