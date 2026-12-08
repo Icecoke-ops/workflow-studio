@@ -226,30 +226,6 @@ function outputSummary(value, max = 90) {
   return summarize(JSON.stringify(value), max)
 }
 
-/**
- * 下一轮轮询间隔（纯函数）：只有真在动的时候才 2 秒——
- * 任意图 run.state==='running'、任意图 status==='initializing'、或本页有执行在跑。
- * pending / ready / error / ended / failed / timeout 且没在跑 -> 10 秒。
- *
- * 注意：把 pending 摘出去只是**缓解**（重启后所有图都是 pending，曾导致页面永久 2 秒轮询）；
- * 「pending 图不自愈」真正的修法在 backend 的 recover()，这里不擅自加自动 reinit。
- * run 状态既可走 runStates 参数传入，也可挂在 graph.run 上（两种都认）。
- */
-function pollDelay(graphs, runningCount = 0, runStates = []) {
-  if (typeof runningCount === 'number' && runningCount > 0) return POLL_FAST_MS
-  if (Array.isArray(runStates) && runStates.some((state) => state === 'running')) {
-    return POLL_FAST_MS
-  }
-  const active =
-    Array.isArray(graphs) &&
-    graphs.some((item) => {
-      if (!item || typeof item !== 'object') return false
-      if (item.status === 'initializing') return true
-      return Boolean(item.run && item.run.state === 'running')
-    })
-  return active ? POLL_FAST_MS : POLL_IDLE_MS
-}
-
 /** 运行记录列表里的一行：缺字段/类型不对一律降级成空值，绝不让整页报错。 */
 function normalizeRunSummary(raw) {
   const item = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
@@ -656,12 +632,92 @@ const MOCK_RUNS = [
     error: null,
   },
 ]
+// ---- 路由 ---------------------------------------------------------------
+// 一级是图列表（#/ 或无 hash），二级是详情页（#/g/<uuid>）。
+// 进详情用 location.hash（pushState），所以刷新、浏览器后退都停在同一处；
+// 「← 返回列表」用 pushState 把 hash 清掉，URL 上不留 #/。
+
+// 平台的图 id 就是 UUID；#/g/<uuid> 以外的 hash 一律非法。
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * hash -> 路由（纯函数）：
+ * - ''、'#'、'#/'、'#/graphs' -> 列表
+ * - '#/g/<uuid>' -> 详情
+ * - 其余 -> invalid（调用方清掉 hash 回落列表）
+ */
+function parseHash(hash) {
+  const raw = typeof hash === 'string' ? hash : ''
+  const text = raw.startsWith('#') ? raw.slice(1) : raw
+  if (!text || text === '/' || text === '/graphs') return { view: 'list', uuid: '' }
+  const match = /^\/g\/([^/]+)\/?$/.exec(text)
+  if (match && UUID_RE.test(match[1])) return { view: 'detail', uuid: match[1] }
+  return { view: 'invalid', uuid: '', raw: text }
+}
+
+/**
+ * 列表条目有没有摘要字段（run / last_result / error 至少一个键）。
+ * 缺了就显示中性占位，**不发任何额外请求**——兜底会一直活着，把「接口缺字段」
+ * 伪装成「能用」，交付后悄悄退回 N 请求/轮。
+ */
+function hasSummaryFields(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+  return 'run' in item || 'last_result' in item || 'error' in item
+}
+
+/** 列表摘要归一：字段缺失不补值、不造 0，只标记 available。 */
+function normalizeSummary(item) {
+  const raw = item && typeof item === 'object' && !Array.isArray(item) ? item : {}
+  const last = raw.last_result
+  return {
+    available: hasSummaryFields(raw),
+    error: typeof raw.error === 'string' ? raw.error : '',
+    last_result: last && typeof last === 'object' && !Array.isArray(last) ? last : null,
+    run: normalizeRunState(raw.run),
+  }
+}
+
+/** 列表 last_result 那一格：缺字段中性占位，null 说「尚未执行」，有值给成功/失败 + 耗时。 */
+function listLastText(summary) {
+  if (!summary || !summary.available) return '摘要不可用'
+  const last = summary.last_result
+  if (!last) return '尚未执行'
+  const label = last.ok === true ? '成功' : last.ok === false ? '失败' : '最近执行'
+  const duration = numberOrNull(last.duration_ms)
+  return duration === null ? label : `${label} · ${formatDuration(duration)}`
+}
+
+/**
+ * 列表 run 那一格要显示什么：running 由调用方拼实时数字，timeout 走琥珀那句，
+ * 认不出的 state 原样写；ended / failed / idle 不在列表重复说（last_result 已经写了）。
+ */
+function listRunText(summary) {
+  const run = summary && summary.run ? summary.run : normalizeRunState(null)
+  if (run.state === 'timeout') return { text: timeoutNoticeText(run), tone: 'timeout' }
+  if (!summary || !summary.available) return null
+  if (!run.known && run.state !== 'idle') return { text: run.state, tone: 'neutral' }
+  return null
+}
+
+/**
+ * 轮询间隔（纯函数）：只看 run.state——运行中 2 秒，其余 10 秒。
+ * 列表与详情同一个口径：字段缺失时 run 就是 idle，自然走 10 秒，不为缺字段加分支。
+ * runningCount 是本页自己发起、还没回来的执行数。
+ */
+function pollDelayForRunStates(runStates, runningCount = 0) {
+  if (typeof runningCount === 'number' && runningCount > 0) return POLL_FAST_MS
+  if (Array.isArray(runStates) && runStates.some((state) => state === 'running')) {
+    return POLL_FAST_MS
+  }
+  return POLL_IDLE_MS
+}
 
 // ---- 页面 ---------------------------------------------------------------
 
 function boot() {
   const $ = (id) => document.getElementById(id)
   const SVG_NS = 'http://www.w3.org/2000/svg'
+  const baseTitle = document.title
 
   const mock = {
     runs: flagOn('mock-runs'),
@@ -672,23 +728,28 @@ function boot() {
   }
 
   const state = {
-    graphs: [], // GET /api/graphs 的原始条目（只有 uuid/name/created_at/status）
-    details: new Map(), // uuid -> GET /api/graphs/{uuid}（含归一后的 run），用来补 error 与 last_result
+    route: { view: 'list', uuid: '' },
+    graphs: [], // GET /api/graphs 的原始条目
+    summaries: new Map(), // uuid -> { available, error, last_result, run }（run 已归一）
     runAnchors: new Map(), // uuid -> { elapsed, at }：running 的本地时钟锚点，用于 1 秒平滑递增
-    views: new Map(), // uuid -> 卡片视图（DOM 引用 + 渲染缓存），刷新时就地更新不重建
+    rows: new Map(), // uuid -> 列表行视图（DOM 引用），刷新时就地更新不重建
     running: new Set(), // 本页面正在执行的 uuid
     timer: 0,
     refreshing: false,
-    // 详情就地展开：同时只开一张
-    detailUuid: '',
-    flows: new Map(), // uuid -> { status, flow, message }（展开时才拉一次）
-    runs: new Map(), // uuid -> { status, items, message, hasMore }
-    openRuns: new Map(), // uuid -> 展开着的那条运行记录的 key
+    // ---- 二级页（同时只有一张图） ----
+    detail: { uuid: '', status: 'idle', message: '', data: null },
+    flows: new Map(), // uuid -> { status, flow }（进页面/手动刷新时拉一次）
+    runs: new Map(), // uuid -> { status, items, message, hasMore, gone }
+    openRuns: new Map(), // uuid -> 展开着的那条运行记录的 key（轮询冲刷不掉的唯一来源）
+    runNodes: new Map(), // key -> { wrap, row, collapse, detail, item, key }：keyed 复用
     runDetails: new Map(), // `${uuid}|${runId}` -> { status, run, message }
-    scroll: new Map(), // uuid -> { panel, preview, runs } 的滚动位置
     expandedText: new Set(), // 展开了全文的端口预览 key
+    scroll: { win: 0, preview: 0 }, // 二级页的滚动位置（列表页另外存 listScroll）
+    listScroll: 0,
     lastRun: null, // { uuid, seq, result? | failure?{text,tone} }：本页最近一次执行的结果或失败标记
     lastRunSeq: 0,
+    resultKey: '',
+    detailListRefreshed: new Set(), // 已顺手刷过一级列表的「已删」uuid
     noticeTone: '',
     noticeText: '',
     noticeTimer: 0,
@@ -727,8 +788,8 @@ function boot() {
   }
 
   /**
-   * mock 的 run 值：running 的 elapsed_ms 跟真实时间走，两次 2 秒采样能看出在长大；
-   * peak_rss_mb 在 80~90 之间小幅波动（只为演示，真实值一律从接口来）。
+   * mock 的 run 值（只用于详情页的状态条演示）：running 的 elapsed_ms 跟真实时间走，
+   * 两次 2 秒采样能看出在长大；peak_rss_mb 在 80~90 之间小幅波动（只为演示，真实值一律从接口来）。
    * timeout 带 timeout_s: MOCK_TIMEOUT_S；加 ?mock-nos=1 则故意不给，验证缺失时退化成不带秒数。
    */
   function mockRunPayload() {
@@ -792,12 +853,12 @@ function boot() {
     const parts = []
     if (mock.runs) parts.push('运行记录')
     if (mock.flow) parts.push('图定义')
-    if (mock.run) parts.push(`运行状态（${mock.run}）`)
+    if (mock.run) parts.push(`详情页运行状态（${mock.run}）`)
     const box = $('mock-banner')
     box.hidden = parts.length === 0
     box.textContent = parts.length
       ? `MOCK 数据：${parts.join(' / ')}来自页面内置假数据，不是真实运行结果。` +
-        '开关：?mock-runs=1 / ?mock-flow=1 / ?mock-run=running|timeout|failed|ended|idle'
+        '开关：?mock-runs=1 / ?mock-flow=1 / ?mock-run=running|timeout|failed|ended|idle（只影响详情页）'
       : ''
   }
 
@@ -878,7 +939,24 @@ function boot() {
     return node
   }
 
-  /** 非安全上下文（例如用局域网 IP 打开）没有 clipboard API，退回 textarea。 */
+  function notify(tone, text) {
+    if (state.noticeTone === tone && state.noticeText === text) return
+    state.noticeTone = tone
+    state.noticeText = text
+    const box = $('notice')
+    box.textContent = text
+    box.className = `notice ${tone}`
+    box.hidden = !text
+    window.clearTimeout(state.noticeTimer)
+    if (tone === 'success') {
+      state.noticeTimer = window.setTimeout(() => notify('', ''), 4000)
+    }
+  }
+
+  /**
+   * 复制文本：优先 clipboard API；非平安上下文（局域网 IP 打开就是这样）没有它，
+   * 或它被浏览器拒了，就退回隐藏 textarea + execCommand，返回到底复制成没成。
+   */
   async function copyText(text) {
     try {
       await navigator.clipboard.writeText(text)
@@ -903,38 +981,107 @@ function boot() {
     return copied
   }
 
-  function notify(tone, text) {
-    if (state.noticeTone === tone && state.noticeText === text) return
-    state.noticeTone = tone
-    state.noticeText = text
-    const box = $('notice')
-    box.textContent = text
-    box.className = `notice ${tone}`
-    box.hidden = !text
-    window.clearTimeout(state.noticeTimer)
-    if (tone === 'success') {
-      state.noticeTimer = window.setTimeout(() => notify('', ''), 4000)
-    }
-  }
-
   async function copyUuid(uuid) {
+    if (!uuid) return
     const copied = await copyText(uuid)
     notify(copied ? 'success' : 'error', copied ? 'UUID 已复制' : '复制失败，请手动选中 UUID')
   }
 
-  // -- 取数 --------------------------------------------------------------
-  /** 本轮真实的轮询间隔：run.state 从详情里取，pollDelay 本身保持纯函数。 */
-  function pollNow() {
-    const runStates = []
-    for (const detail of state.details.values()) {
-      const run = detail && detail.run
-      if (run && typeof run.state === 'string') runStates.push(run.state)
+  // -- 路由 --------------------------------------------------------------
+  function enterDetail(uuid) {
+    if (state.detail.uuid !== uuid) {
+      resetDetailCaches()
+      state.detail = { uuid, status: 'loading', message: '', data: null }
+      state.scroll = { win: 0, preview: 0 }
+      renderDetail()
+      renderRuns()
+      loadFlow(uuid)
+      loadRuns(uuid, { reset: true })
     }
-    return pollDelay(state.graphs, state.running.size, runStates)
+    document.title = detailTitle()
+    // 进页面：焦点移到标题（读屏从头念起），从浏览器后退回来也一样
+    const title = $('detail-title')
+    if (title) title.focus({ preventScroll: true })
+  }
+
+  function leaveDetail() {
+    if (state.detail.uuid) state.detail = { uuid: '', status: 'idle', message: '', data: null }
+    document.title = baseTitle
+    window.scrollTo(0, state.listScroll || 0)
+  }
+
+  function applyRoute() {
+    const parsed = parseHash(window.location.hash)
+    if (parsed.view === 'invalid') {
+      // 非法 hash（不是 uuid）：清掉，回落列表
+      history.replaceState(null, '', window.location.pathname + window.location.search)
+      state.route = { view: 'list', uuid: '' }
+    } else {
+      state.route = { view: parsed.view, uuid: parsed.uuid || '' }
+    }
+    const isDetail = state.route.view === 'detail'
+    $('list-view').hidden = isDetail
+    $('detail-view').hidden = !isDetail
+    $('stats').hidden = isDetail
+    if (isDetail) enterDetail(state.route.uuid)
+    else leaveDetail()
+  }
+
+  /** 进二级：写 hash（pushState，于是刷新与后退都停在这张图）。 */
+  function openDetail(uuid) {
+    state.listScroll = window.scrollY
+    window.location.hash = `#/g/${uuid}`
+  }
+
+  /** 回一级：清 hash（不留 '#/'），不新增历史里的一条空记录。 */
+  function backToList() {
+    if (window.location.hash) {
+      history.pushState(null, '', window.location.pathname + window.location.search)
+    }
+    applyRoute()
+    refresh()
+    schedule()
+  }
+
+  function detailTitle() {
+    const data = state.detail.data
+    if (data && data.name) return data.name
+    const graph = state.graphs.find((item) => item && item.uuid === state.detail.uuid)
+    if (graph && graph.name) return graph.name
+    return state.detail.uuid || baseTitle
+  }
+
+  function resetDetailCaches() {
+    state.flows.clear()
+    state.runs.clear()
+    state.openRuns.clear()
+    state.runNodes.clear()
+    state.runDetails.clear()
+    state.expandedText.clear()
+    state.scroll = { win: 0, preview: 0 }
+    const prev = state.detail && state.detail.uuid
+    if (prev) state.runAnchors.delete(prev)
+    state.resultKey = ''
+  }
+
+  // -- 取数 --------------------------------------------------------------
+  /** 本轮真实的轮询间隔：run.state 从摘要 / 详情里取，纯函数本身不认识 DOM。 */
+  function pollNow() {
+    if (state.route.view === 'detail') {
+      const data = state.detail.data
+      return pollDelayForRunStates([data && data.run ? data.run.state : 'idle'], state.running.size)
+    }
+    const runStates = []
+    for (const summary of state.summaries.values()) {
+      if (summary && summary.run && typeof summary.run.state === 'string') runStates.push(summary.run.state)
+    }
+    return pollDelayForRunStates(runStates, state.running.size)
   }
 
   function schedule() {
     window.clearTimeout(state.timer)
+    // 已删的图没有可轮询的东西：停表，等用户点重试或回列表
+    if (state.route.view === 'detail' && state.detail.status === 'gone') return
     // 页面在后台时不发请求，也不必每 2 秒醒一次
     const delay = document.hidden ? POLL_IDLE_MS : pollNow()
     state.timer = window.setTimeout(async () => {
@@ -946,16 +1093,22 @@ function boot() {
     }, delay)
   }
 
+  /** 一次刷新 = 一轮请求：列表页只打 /api/graphs，详情页只打这一张图的详情。 */
   async function refresh() {
+    if (state.route.view === 'detail') return refreshDetail()
+    return refreshList()
+  }
+
+  async function refreshList() {
     if (state.refreshing) return
     state.refreshing = true
     $('refresh').disabled = true
     try {
       const list = await api('/api/graphs')
       state.graphs = Array.isArray(list) ? list : []
-      await loadDetails()
+      loadSummaries(state.graphs)
       $('loading').hidden = true
-      render()
+      renderList()
       if (state.noticeText.startsWith('刷新失败')) notify('', '')
     } catch (err) {
       notify('error', `刷新失败：${err.message}`)
@@ -967,35 +1120,88 @@ function boot() {
   }
 
   /**
-   * 列表接口不含 error / last_result / run，逐张补详情；暂时取不到就留上一份，别让卡片闪空。
-   * 注意：详情接口不带图定义（图定义走 /flow，只在展开时拉一次）。
-   * run 在这里归一（缺失/形状不对 -> idle）；mock-run 则在**真实响应上打补丁**，
-   * 这样轮询仍然真的在打接口，2 秒/10 秒的收敛能量出来。
+   * 列表摘要只从这一个响应里取（后端契约：每条七键全带，没数据给 null）。
+   * 缺字段就是缺，显示中性占位「摘要不可用」，绝不逐图补请求；run 在这里归一
+   * （缺失/形状不对 -> idle）。列表不再有任何 mock：真接口就是唯一数据源。
    */
-  async function loadDetails() {
+  function loadSummaries(list) {
     const next = new Map()
-    await Promise.all(
-      state.graphs.map(async (graph) => {
-        try {
-          const body = await api(`/api/graphs/${graph.uuid}`)
-          const detail = body && typeof body === 'object' && !Array.isArray(body) ? { ...body } : {}
-          detail.run = normalizeRunState(mock.run ? mockRunPayload() : detail.run)
-          next.set(graph.uuid, detail)
-        } catch {
-          const previous = state.details.get(graph.uuid)
-          if (mock.run) {
-            // 详情拿不到（接口还没上线）时才退回合成 payload，好让 mock 仍能演示
-            const base = previous ? { ...previous } : { uuid: graph.uuid }
-            base.run = normalizeRunState(mockRunPayload())
-            next.set(graph.uuid, base)
-          } else if (previous) {
-            next.set(graph.uuid, previous)
-          }
-        }
-      }),
-    )
-    state.details = next
+    for (const graph of list) {
+      if (!graph || typeof graph.uuid !== 'string') continue
+      next.set(graph.uuid, normalizeSummary(graph))
+    }
+    state.summaries = next
     syncRunAnchors()
+  }
+
+  /** 已删视图顺手刷一次一级列表（一轮一个请求，就这一次，不成轮询）；失败静默。 */
+  async function refreshListQuietly() {
+    try {
+      const list = await api('/api/graphs')
+      state.graphs = Array.isArray(list) ? list : []
+      loadSummaries(state.graphs)
+      if (state.route.view === 'list') renderList()
+    } catch {
+      // 静默：已删视图的文案不该被第二个错误盖掉
+    }
+  }
+
+  function normalizeDetail(body) {
+    const raw = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+    const last = raw.last_result
+    return {
+      uuid: typeof raw.uuid === 'string' && raw.uuid ? raw.uuid : state.detail.uuid,
+      name: typeof raw.name === 'string' ? raw.name : '',
+      created_at: typeof raw.created_at === 'string' ? raw.created_at : '',
+      status: typeof raw.status === 'string' ? raw.status : '',
+      error: typeof raw.error === 'string' ? raw.error : '',
+      last_result: last && typeof last === 'object' && !Array.isArray(last) ? last : null,
+      run: normalizeRunState(mock.run ? mockRunPayload() : raw.run),
+    }
+  }
+
+  async function refreshDetail() {
+    const uuid = state.detail.uuid
+    if (!uuid || state.refreshing) return
+    state.refreshing = true
+    $('refresh').disabled = true
+    try {
+      const result = await request(`/api/graphs/${uuid}`)
+      if (result.ok) {
+        state.detail = { uuid, status: 'ready', message: '', data: normalizeDetail(result.payload) }
+        syncRunAnchors()
+        document.title = detailTitle()
+        renderDetail()
+      } else if (result.status === 404) {
+        setDetailGone(uuid)
+      } else if (state.detail.data) {
+        // 已经有数据：这一轮读失败当瞬时故障，保留上一份，下一轮接着试（不整页翻红）
+      } else {
+        state.detail = { uuid, status: 'failed', message: explainFailure(result), data: null }
+        renderDetail()
+      }
+      if (state.noticeText.startsWith('刷新失败')) notify('', '')
+    } catch (err) {
+      notify('error', `刷新失败：${err.message}`)
+    } finally {
+      state.refreshing = false
+      $('refresh').disabled = false
+      schedule()
+    }
+  }
+
+  /** 图不在了（详情或 /runs 回 404）：整页切「已删」，并顺手刷一次一级列表。 */
+  function setDetailGone(uuid) {
+    if (state.detail.uuid !== uuid) return
+    state.detail = { uuid, status: 'gone', message: '', data: null }
+    document.title = `图不存在或已被删除 · ${baseTitle}`
+    renderDetail()
+    state.runNodes.clear()
+    window.clearTimeout(state.timer)
+    if (!state.detailListRefreshed.has(uuid)) {
+      state.detailListRefreshed.add(uuid)
+      refreshListQuietly()
+    }
   }
 
   /**
@@ -1004,8 +1210,16 @@ function boot() {
    */
   function syncRunAnchors() {
     const now = Date.now()
-    for (const [uuid, detail] of state.details) {
-      const run = detail && detail.run
+    const runs = new Map()
+    if (state.route.view === 'detail') {
+      const data = state.detail.data
+      if (data && data.run) runs.set(state.detail.uuid, data.run)
+    } else {
+      for (const [uuid, summary] of state.summaries) {
+        if (summary && summary.run) runs.set(uuid, summary.run)
+      }
+    }
+    for (const [uuid, run] of runs) {
       if (!run || run.state !== 'running') {
         state.runAnchors.delete(uuid)
         continue
@@ -1025,24 +1239,34 @@ function boot() {
     return numberOrNull(run && run.elapsed_ms)
   }
 
-  /** 1 秒一跳：只改运行中那一格的数字，不重建 DOM（面板/滚动不受影响）。 */
-  function tickRuns() {
-    if (document.hidden) return
-    for (const view of state.views.values()) {
-      if (!view.metaLive || view.metaLive.hidden) continue
-      const detail = state.details.get(view.uuid)
-      const run = detail && detail.run
-      if (!run || run.state !== 'running') continue
-      const elapsed = liveElapsed(view.uuid, run)
-      const text = elapsed === null ? '' : formatDuration(elapsed)
-      const next = text ? `· ${text}` : ''
-      if (view.runLiveElapsed.textContent !== next) view.runLiveElapsed.textContent = next
-      view.runLiveElapsed.hidden = !next
-    }
+  /** running 那一格的实时文字：正在跑 · 2.1 s · 84 MB（取不到的段不显示，不补 0）。 */
+  function liveRunText(uuid, run) {
+    const parts = ['正在跑']
+    const elapsed = liveElapsed(uuid, run)
+    if (elapsed !== null) parts.push(formatDuration(elapsed))
+    const memory = formatMemory(run.peak_rss_mb)
+    if (memory) parts.push(memory)
+    return parts.join(' · ')
   }
 
-  // -- 渲染 --------------------------------------------------------------
-  function render() {
+  /** 1 秒一跳：只改运行中那几格的数字，不重建 DOM（展开与滚动不受影响）。 */
+  function tickRuns() {
+    if (document.hidden) return
+    for (const view of state.rows.values()) {
+      const summary = state.summaries.get(view.uuid)
+      const run = summary && summary.run
+      if (!run || run.state !== 'running') continue
+      view.runText.textContent = liveRunText(view.uuid, run)
+    }
+    if (state.route.view !== 'detail') return
+    const data = state.detail.data
+    const run = data && data.run
+    if (!run || run.state !== 'running') return
+    $('detail-run-text').textContent = liveRunText(state.detail.uuid, run)
+  }
+
+  // -- 一级：列表渲染 ----------------------------------------------------
+  function renderList() {
     renderStats()
     const list = $('graphs')
     const alive = new Set()
@@ -1050,21 +1274,18 @@ function boot() {
     for (const graph of state.graphs) {
       if (!graph || typeof graph.uuid !== 'string') continue
       alive.add(graph.uuid)
-      const view = state.views.get(graph.uuid) || createCard(graph.uuid)
-      updateCard(view, graph)
-      // 只在位置不对时才移动节点：重新 append 同一节点会把它摘下再插入，
-      // 子元素（面板/预览）的滚动位置会被清零，看着像闪一下。
+      const view = state.rows.get(graph.uuid) || createRow(graph.uuid)
+      updateRow(view, graph)
+      // 只在位置不对时才移动节点：整块重建会把滚动位置清零
       if (list.children[index] !== view.el) list.insertBefore(view.el, list.children[index] || null)
       index += 1
     }
-    for (const [uuid, view] of state.views) {
+    for (const [uuid, view] of state.rows) {
       if (alive.has(uuid)) continue
       view.el.remove()
-      state.views.delete(uuid)
-      forgetGraph(uuid)
+      state.rows.delete(uuid)
     }
     while (list.children.length > index) list.children[index].remove()
-    if (state.detailUuid && !alive.has(state.detailUuid)) state.detailUuid = ''
     const empty = state.graphs.length === 0
     list.hidden = empty
     $('empty').hidden = !empty
@@ -1074,14 +1295,13 @@ function boot() {
     const total = state.graphs.length
     const ready = state.graphs.filter((graph) => graph.status === 'ready').length
     const errors = state.graphs.filter((graph) => graph.status === 'error').length
-    // 待初始化与初始化中分开：卡片徽标本来就是两个词，stats 不能混着写
+    // 待初始化与初始化中分开：徽标本来就是两个词，stats 不能混着写
     const pending = state.graphs.filter((graph) => graph.status === 'pending').length
     const initializing = state.graphs.filter((graph) => graph.status === 'initializing').length
     // 运行中：后端 run.state 与本页正在执行取并集（同一张图只算一次）
     const running = new Set(state.running)
-    for (const graph of state.graphs) {
-      const detail = state.details.get(graph.uuid)
-      if (detail && detail.run && detail.run.state === 'running') running.add(graph.uuid)
+    for (const [uuid, summary] of state.summaries) {
+      if (summary && summary.run && summary.run.state === 'running') running.add(uuid)
     }
     const parts = [`共 ${total} 张`, `就绪 ${ready}`, `错误 ${errors}`]
     if (pending) parts.push(`待初始化 ${pending}`)
@@ -1090,272 +1310,229 @@ function boot() {
     $('stats').textContent = parts.join(' · ')
   }
 
-  /** 卡片 DOM 只建一次；之后刷新只改文字与状态，不动子结构。 */
-  function createCard(uuid) {
-    const template = $('card-template')
-    const el0 = template.content.firstElementChild.cloneNode(true)
+  /** 列表行 DOM 只建一次；之后刷新只改文字与状态。整行可点、可聚焦（Enter/Space 进详情）。 */
+  function createRow(uuid) {
+    const el0 = $('row-template').content.firstElementChild.cloneNode(true)
     const q = (selector) => el0.querySelector(selector)
     const view = {
       uuid,
       el: el0,
-      // 卡片
       name: q('.graph-name'),
-      badge: q('.card-badge'),
-      uuidCode: q('.card-uuid'),
-      copyBtn: q('.card-copy'),
-      created: q('.meta-created'),
-      metaIdle: q('.meta-last-idle'),
-      metaLive: q('.meta-run-live'),
-      metaFinal: q('.meta-run-final'),
-      runLiveLabel: q('.run-live-label'),
-      runLiveElapsed: q('.run-live-elapsed'),
-      runLiveMem: q('.run-live-mem'),
-      runBadge: q('.run-badge'),
-      runFinalElapsed: q('.run-final-elapsed'),
-      duration: q('.meta-duration'),
-      error: q('.card-error'),
-      runBtn: q('.card-run'),
-      reinitBtn: q('.card-reinit'),
-      detailBtn: q('.card-detail'),
-      removeBtn: q('.card-remove'),
-      // 就地展开的面板
-      collapse: q('.card-panel-collapse'),
-      panel: q('.panel'),
-      panelBadge: q('.panel-badge'),
-      panelCreated: q('.panel-created'),
-      panelError: q('.panel-error'),
-      panelRefreshBtn: q('.panel-refresh'),
-      preview: q('.preview'),
-      previewHint: q('.preview-hint'),
-      runs: q('.runs'),
-      runsHint: q('.runs-hint'),
-      result: q('.result'),
-      resultTruncated: q('.result-truncated'),
-      resultLine: q('.result-line'),
-      resultErrors: q('.result-errors'),
-      resultNodes: q('.result-nodes'),
-      resultRawTitle: q('.result-raw-title'),
-      resultJson: q('.result-json'),
-      resultIdle: q('.result-idle'),
-      // 每次 renderPanelRuns 重建的运行记录行
-      runNodes: new Map(),
-      // 本页执行结果的渲染签名（内容没变就不重建）
-      resultKey: '',
+      badge: q('.row-badge'),
+      last: q('.row-last'),
+      run: q('.row-run'),
+      runText: q('.row-run-text'),
+      uuidCode: q('.uuid'),
+      error: q('.row-error'),
     }
-
-    const panelId = `panel-${uuid}`
-    view.panel.id = panelId
-    view.detailBtn.setAttribute('aria-controls', panelId)
-    view.collapse.inert = true
-    view.collapse.setAttribute('aria-hidden', 'true')
-
-    view.copyBtn.addEventListener('click', () => copyUuid(uuid))
-    view.runBtn.addEventListener('click', () => runGraph(uuid))
-    view.reinitBtn.addEventListener('click', () => reinitGraph(uuid))
-    view.removeBtn.addEventListener('click', () => removeGraph(uuid))
-    view.detailBtn.addEventListener('click', () => {
-      setExpanded(state.detailUuid === uuid ? '' : uuid)
+    view.uuidCode.textContent = uuid
+    el0.setAttribute('aria-label', `详情：${uuid}`)
+    const open = () => openDetail(uuid)
+    el0.addEventListener('click', open)
+    el0.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return
+      event.preventDefault()
+      open()
     })
-    view.panelRefreshBtn.addEventListener('click', () => {
-      loadFlow(uuid)
-      loadRuns(uuid, { reset: true })
-    })
-    view.panel.addEventListener('scroll', () => saveScroll(view), { passive: true })
-    view.preview.addEventListener('scroll', () => saveScroll(view), { passive: true })
-
-    state.views.set(uuid, view)
-    syncExpanded(view)
+    state.rows.set(uuid, view)
     return view
   }
 
-  function updateCard(view, graph) {
-    const detail = state.details.get(graph.uuid) || {}
-    const run = detail.run || normalizeRunState(null)
+  function updateRow(view, graph) {
+    const summary = state.summaries.get(graph.uuid) || null
+    const run = (summary && summary.run) || normalizeRunState(null)
     const localRunning = state.running.has(graph.uuid)
     const running = localRunning || run.state === 'running'
     const info = running ? { label: '执行中', tone: 'busy' } : statusInfo(graph.status)
 
     view.name.textContent = graph.name || '(未命名)'
-    view.badge.className = `badge card-badge badge-tone-${info.tone}`
+    view.badge.className = `badge row-badge badge-tone-${info.tone}`
     view.badge.textContent = info.label
     view.uuidCode.textContent = graph.uuid
-    view.created.textContent = `创建 ${formatTime(graph.created_at)}`
-    const last = detail.last_result
-    view.duration.textContent = last ? formatDuration(last.duration_ms) : '—'
-    renderRunCell(view, graph.uuid, detail)
+    elText(view.last, listLastText(summary))
 
-    const error = typeof detail.error === 'string' ? detail.error : ''
-    view.error.hidden = !error
-    view.error.textContent = summarize(error)
-    // 只着色徽标/1px 边线；超时用琥珀而不是失败的红
+    // run 那一格：running 实时数字 / timeout 琥珀那句 / idle 不显示
+    const runText = listRunText(summary)
+    view.run.hidden = !running && !runText
+    view.run.className = running ? 'row-run is-busy' : runText && runText.tone === 'timeout' ? 'row-run is-timeout' : 'row-run'
+    view.runText.textContent = running
+      ? liveRunText(graph.uuid, run)
+      : runText
+        ? runText.text
+        : ''
+
+    // error 只认 status=='error' 的原文；超时是被中止，不着红色
     const timedOut = run.state === 'timeout'
+    const error = summary && summary.error ? summary.error : ''
+    const showError = graph.status === 'error' && Boolean(error)
+    view.error.hidden = !showError
+    view.error.textContent = error
+    view.error.classList.toggle('is-timeout', timedOut)
     view.el.classList.toggle('is-error', graph.status === 'error' && !timedOut)
     view.el.classList.toggle('is-timeout', timedOut)
-    // 超时那轮的 error 文案是「执行超时（1 秒）」：被中止不是算错，文字也跟着走警示色
-    view.error.classList.toggle('is-timeout', timedOut)
+    view.el.setAttribute('aria-label', `详情：${graph.name || '(未命名)'}`)
+  }
+
+  function elText(node, text) {
+    if (node.textContent !== text) node.textContent = text
+  }
+
+  // -- 二级：详情页渲染 ------------------------------------------------
+  function renderDetail() {
+    const detail = state.detail
+    const gone = detail.status === 'gone'
+    const failed = detail.status === 'failed'
+    $('detail-gone').hidden = !gone
+    $('detail-failed').hidden = !failed
+    $('detail-body').hidden = gone || failed
+    if (failed) $('detail-failed-message').textContent = detail.message || '读取详情失败。'
+    if (gone || failed) {
+      // 这两种视图没有状态条：别把上一个 uuid 的标题/按钮留在上面
+      state.runNodes.clear()
+      return
+    }
+
+    const uuid = detail.uuid
+    const data = detail.data
+    const run = (data && data.run) || normalizeRunState(null)
+    const localRunning = state.running.has(uuid)
+    const running = localRunning || run.state === 'running'
+    const status = data ? data.status : ''
+    const info = running
+      ? { label: '执行中', tone: 'busy' }
+      : data
+        ? statusInfo(status)
+        : { label: '加载中', tone: 'neutral' }
+
+    $('detail-title').textContent = (data && data.name) || detailTitle()
+    const badge = $('detail-badge')
+    badge.className = `badge detail-badge badge-tone-${info.tone}`
+    badge.textContent = info.label
+    $('detail-uuid').textContent = uuid
+    $('detail-created').textContent = formatTime(data && data.created_at)
+
+    renderDetailRun(uuid, run)
+
+    const timedOut = run.state === 'timeout'
+    const error = data && data.error ? data.error : ''
+    const errorBox = $('detail-error')
+    errorBox.hidden = !error
+    errorBox.textContent = error
+    errorBox.classList.toggle('is-timeout', timedOut)
 
     // 运行中禁用（后台本来就按图串行，这是防误操作）；禁用必须说清原因
     const busyTitle = localRunning
       ? '正在执行中（本页发起），结束后可用'
       : '正在执行中（另一个客户端发起），结束后可用'
-    view.runBtn.disabled = running
-    view.removeBtn.disabled = running
-    view.reinitBtn.hidden = !(graph.status === 'error' && !running)
-    view.runBtn.title = running ? busyTitle : '执行这张图'
-    view.removeBtn.title = running ? busyTitle : '删除这张图'
-    view.reinitBtn.title = running ? busyTitle : '重新初始化这张图'
+    const runBtn = $('detail-run-btn')
+    const reinitBtn = $('detail-reinit-btn')
+    const removeBtn = $('detail-remove-btn')
+    runBtn.disabled = running
+    removeBtn.disabled = running
+    reinitBtn.hidden = status !== 'error'
+    reinitBtn.disabled = running
+    runBtn.title = running ? busyTitle : '执行这张图'
+    removeBtn.title = running ? busyTitle : '删除这张图'
+    reinitBtn.title = running ? busyTitle : '重新初始化这张图'
 
-    // 面板里的同一份信息（只留状态与创建时间：卡片管操作，面板管信息）
-    view.panelBadge.className = `badge panel-badge badge-tone-${info.tone}`
-    view.panelBadge.textContent = info.label
-    view.panelCreated.textContent = `创建 ${formatTime(graph.created_at || detail.created_at)}`
-    view.panelError.hidden = !error
-    view.panelError.textContent = error
-    // 超时是「被中止」不是「算错」：面板这条错误行跟卡片一样走琥珀
-    view.panelError.classList.toggle('is-timeout', timedOut)
     // 运行记录为空时的空态文案跟运行态走；只改这一行文字，不重建列表（展开与滚动不受影响）
-    const runsEmptyNote = view.runs.querySelector('.runs-empty-note')
+    const runsEmptyNote = $('detail-runs').querySelector('.runs-empty-note')
     if (runsEmptyNote) runsEmptyNote.textContent = runsEmptyText(run.state)
 
-    renderPanelResult(view, detail)
-    syncExpanded(view)
+    renderResult(data)
   }
 
   /**
-   * 「最近执行」这一格（不新增行）：
-   * - idle：与原本一模一样（最近执行 + last_result 摘要），不显示任何运行态
-   * - running：正在跑 · 2.1 s · 84 MB（内存取不到就不显示那一段）
-   * - ended/failed/timeout/未知：徽标 + 总耗时，只着色徽标与 1px 边线
+   * 状态条里的运行状态：
+   * - running：● 正在跑 · 2.1 s · 84 MB（1 秒一跳，接口给的内存取不到就不显示那一段）
+   * - timeout：琥珀虚线「执行超时，已中止（上限 N 秒）」，timeout_s 缺失就不带括号
+   * - failed：红色「执行失败」
+   * - ended / idle：不显示（成功与否看 last_result 与本页执行结果）
    */
-  function renderRunCell(view, uuid, detail) {
-    const run = (detail && detail.run) || normalizeRunState(null)
-    const badgeMode = run.state !== 'idle' && run.state !== 'running'
-    view.metaIdle.hidden = run.state !== 'idle'
-    view.metaLive.hidden = run.state !== 'running'
-    view.metaFinal.hidden = !badgeMode
-
+  function renderDetailRun(uuid, run) {
+    const box = $('detail-run')
+    const dot = $('detail-run-dot')
+    const text = $('detail-run-text')
+    box.className = 'run-state'
     if (run.state === 'running') {
-      view.runLiveLabel.textContent = '正在跑'
-      const elapsed = liveElapsed(uuid, run)
-      const elapsedText = elapsed === null ? '' : formatDuration(elapsed)
-      view.runLiveElapsed.textContent = elapsedText ? `· ${elapsedText}` : ''
-      view.runLiveElapsed.hidden = !elapsedText
-      const memory = formatMemory(run.peak_rss_mb)
-      view.runLiveMem.textContent = memory ? `· ${memory}` : ''
-      view.runLiveMem.hidden = !memory
+      box.hidden = false
+      box.classList.add('is-busy')
+      dot.hidden = false
+      text.textContent = liveRunText(uuid, run)
       return
     }
-    // 不在跑就把运行中那格清干净：隐藏元素里的旧文字不该留着误导探测
-    view.runLiveLabel.textContent = ''
-    view.runLiveElapsed.textContent = ''
-    view.runLiveMem.textContent = ''
-    if (!badgeMode) {
-      view.runBadge.textContent = ''
-      view.runFinalElapsed.textContent = ''
+    dot.hidden = true
+    if (run.state === 'timeout') {
+      box.hidden = false
+      box.classList.add('is-timeout')
+      text.textContent = timeoutNoticeText(run)
       return
     }
-
-    const info = runStateInfo(run)
-    view.runBadge.className = `badge run-badge badge-tone-${info.tone}`
-    view.runBadge.textContent = info.label
-    // elapsed_ms 不可用时不显示时长段；有 last_result 时长则沿用它（同一口径的总耗时）
-    const last = detail && detail.last_result
-    const total = run.elapsed_ms !== null ? run.elapsed_ms : numberOrNull(last && last.duration_ms)
-    view.runFinalElapsed.textContent = total === null ? '' : formatDuration(total)
-    view.runFinalElapsed.hidden = total === null
-  }
-
-  /** 同时只展开一张：把展开状态同步到所有卡片（不动 DOM 结构，靠 CSS 过渡）。 */
-  function syncExpanded(view) {
-    const open = state.detailUuid === view.uuid
-    view.collapse.classList.toggle('is-open', open)
-    view.el.classList.toggle('is-open', open)
-    view.detailBtn.setAttribute('aria-expanded', open ? 'true' : 'false')
-    view.detailBtn.textContent = open ? '收起' : '详情'
-    view.detailBtn.classList.toggle('is-active', open)
-    view.collapse.inert = !open
-    view.collapse.setAttribute('aria-hidden', open ? 'false' : 'true')
-  }
-
-  function setExpanded(uuid) {
-    state.detailUuid = uuid || ''
-    for (const view of state.views.values()) syncExpanded(view)
-    if (uuid) {
-      const view = state.views.get(uuid)
-      // 运行记录只在三种时机拉：展开详情、手动刷新、该图执行结束
-      loadFlow(uuid)
-      loadRuns(uuid, { reset: true })
-      if (view) restoreScroll(view)
+    if (run.state === 'failed') {
+      box.hidden = false
+      box.classList.add('is-fail')
+      text.textContent = '执行失败'
+      return
     }
+    box.hidden = true
+    text.textContent = ''
   }
 
-  function saveScroll(view) {
-    const record = state.scroll.get(view.uuid) || {}
-    record.panel = view.panel.scrollTop
-    record.preview = view.preview.scrollTop
-    record.runs = view.runs.scrollTop
-    state.scroll.set(view.uuid, record)
+  function saveScroll() {
+    state.scroll.win = window.scrollY
+    const preview = $('detail-preview')
+    if (preview) state.scroll.preview = preview.scrollTop
   }
 
-  /** 重建面板内容后把滚动位置放回去（重建会把它清零）。 */
-  function restoreScroll(view) {
-    const record = state.scroll.get(view.uuid)
+  /** 重建二级页内容后把滚动位置放回去（重建会把它清零）。 */
+  function restoreScroll() {
+    const record = state.scroll
     if (!record) return
     window.requestAnimationFrame(() => {
-      if (typeof record.panel === 'number') view.panel.scrollTop = record.panel
-      if (typeof record.preview === 'number') view.preview.scrollTop = record.preview
-      if (typeof record.runs === 'number') view.runs.scrollTop = record.runs
+      const preview = $('detail-preview')
+      if (preview && typeof record.preview === 'number') preview.scrollTop = record.preview
+      if (typeof record.win === 'number') window.scrollTo(0, record.win)
     })
   }
 
-  function forgetGraph(uuid) {
-    state.flows.delete(uuid)
-    state.runs.delete(uuid)
-    state.runAnchors.delete(uuid)
-    state.openRuns.delete(uuid)
-    state.scroll.delete(uuid)
-    for (const key of [...state.runDetails.keys()]) {
-      if (key.startsWith(`${uuid}|`)) state.runDetails.delete(key)
-    }
-    if (state.lastRun && state.lastRun.uuid === uuid) state.lastRun = null
-  }
-
   // -- 图预览（只读，从不回写图定义） ------------------------------------
-  // 只在展开详情、或手动刷新时拉一次；不随 2 秒轮询重复拉。
+  // 进页面、手动刷新时拉一次；不随 2 秒轮询重复拉。
   async function loadFlow(uuid) {
     const record = state.flows.get(uuid) || {}
     if (record.status === 'loading') return
     state.flows.set(uuid, { status: 'loading', flow: record.flow || null })
-    renderPanelFlow(uuid)
+    renderPreview(uuid)
 
     if (mock.flow) {
       state.flows.set(uuid, { status: 'ready', flow: MOCK_FLOW })
-      renderPanelFlow(uuid)
+      renderPreview(uuid)
       return
     }
 
     const result = await request(`/api/graphs/${uuid}/flow`)
     if (!result.ok) {
-      // 404 / 失败 -> 「暂无图定义」空态，灰字，不报红，也不重复说接口没上线
+      // 详情已经 200 证明图在：flow.json 缺失只是定义不全，仍是「暂无图定义」，
+      // 绝不推广成「已删」（哪怕这里也是 404）。
       state.flows.set(uuid, { status: 'empty', flow: null })
     } else {
       const body = result.payload
       const flow = body && typeof body === 'object' && !Array.isArray(body) ? body : null
       state.flows.set(uuid, flow ? { status: 'ready', flow } : { status: 'empty', flow: null })
     }
-    renderPanelFlow(uuid)
+    renderPreview(uuid)
   }
 
-  function renderPanelFlow(uuid) {
-    const view = state.views.get(uuid)
-    if (!view) return
+  function renderPreview(uuid) {
+    if (state.detail.uuid !== uuid) return
+    const preview = $('detail-preview')
+    const hint = $('detail-preview-hint')
     const record = state.flows.get(uuid) || { status: 'idle', flow: null }
-    view.preview.replaceChildren()
-    view.previewHint.hidden = true
-    view.previewHint.textContent = ''
+    preview.replaceChildren()
+    hint.hidden = true
+    hint.textContent = ''
 
     if (!record.flow) {
-      view.preview.append(
+      preview.append(
         el('p', 'empty small', record.status === 'loading' ? '正在读取图定义…' : '暂无图定义，无法画预览'),
       )
       return
@@ -1363,15 +1540,15 @@ function boot() {
 
     const graph = flowToGraph(record.flow)
     if (!graph.nodes.length) {
-      view.preview.append(el('p', 'empty small', '图定义里没有节点，无法画预览。'))
+      preview.append(el('p', 'empty small', '图定义里没有节点，无法画预览。'))
       return
     }
-    view.preview.append(buildFlowSvg(graph, `flow-arrow-${uuid}`))
+    preview.append(buildFlowSvg(graph, `flow-arrow-${uuid}`))
     const notes = [`${graph.nodes.length} 个节点 · ${graph.terminals} 个末端节点 · 只读预览`]
     if (graph.skipped) notes.push(`已忽略 ${graph.skipped} 条无法识别的连线（自环或来源不存在）`)
-    view.previewHint.hidden = false
-    view.previewHint.textContent = notes.join(' · ')
-    restoreScroll(view)
+    hint.hidden = false
+    hint.textContent = notes.join(' · ')
+    restoreScroll()
   }
 
   function buildFlowSvg(graph, arrowId) {
@@ -1470,10 +1647,11 @@ function boot() {
   async function loadRuns(uuid, options = {}) {
     const reset = options.reset === true
     const before = typeof options.before === 'string' ? options.before : ''
-    const record = state.runs.get(uuid) || { status: 'idle', items: [], message: '', hasMore: false, gone: false }
+    const record =
+      state.runs.get(uuid) || { status: 'idle', items: [], message: '', hasMore: false, gone: false }
     if (record.status === 'loading') return
     state.runs.set(uuid, { ...record, status: 'loading', message: '' })
-    renderPanelRuns(uuid)
+    renderRuns()
 
     let page
     if (mock.runs) {
@@ -1482,26 +1660,30 @@ function boot() {
       page = await fetchRunsPage(uuid, before)
     }
 
+    if (state.detail.uuid !== uuid) return
     if (!page.ok) {
-      // 404 / ok:false / 请求失败：统一空态，不弹红 notice、不整页报错
+      // /runs 的 404 就是「图已经没了」，整页切已删；其它失败只降级记录区。
+      if (page.gone) {
+        setDetailGone(uuid)
+        return
+      }
       state.runs.set(uuid, {
         status: 'unavailable',
         items: reset ? [] : record.items,
         message: page.message,
-        // 图已被删（404 / 图不存在）是「没有这条图」，不是「接口不可用」也不是读取失败
-        gone: page.gone === true,
+        gone: false,
         hasMore: false,
       })
     } else {
-      const items = !before ? page.items : record.items.concat(page.items)
       state.runs.set(uuid, {
         status: 'ready',
-        items,
+        items: !before ? page.items : record.items.concat(page.items),
         message: '',
         hasMore: page.items.length >= RUNS_PAGE,
+        gone: false,
       })
     }
-    renderPanelRuns(uuid)
+    renderRuns()
   }
 
   async function fetchRunsPage(uuid, before) {
@@ -1510,23 +1692,17 @@ function boot() {
       : `?limit=${RUNS_PAGE}`
     const result = await request(`/api/graphs/${uuid}/runs${query}`)
     if (!result.ok) {
-      const message = explainFailure(result)
-      return { ok: false, message, gone: isGoneRuns(result.status, message) }
+      // 只看 HTTP 状态：404 = 图没了，其它一律「读取运行记录失败」
+      return { ok: false, message: explainFailure(result), gone: result.status === 404 }
     }
     const body = result.payload
     if (body && typeof body === 'object' && !Array.isArray(body) && body.ok === false) {
-      const message = String(body.error || '接口返回 ok:false')
-      return { ok: false, message, gone: isGoneRuns(result.status, message) }
+      return { ok: false, message: String(body.error || '接口返回 ok:false'), gone: false }
     }
     // 成功体是裸数组；顺带容忍 {runs:[...]} 信封，避免接口先按老形状上线
     const list = Array.isArray(body) ? body : body && Array.isArray(body.runs) ? body.runs : null
     if (!list) return { ok: false, message: '接口返回的不是运行记录数组', gone: false }
     return { ok: true, items: list.map(normalizeRunSummary) }
-  }
-
-  /** 运行记录读不到是因为「图没了」：404，或后端明确说图不存在。 */
-  function isGoneRuns(status, message) {
-    return status === 404 || String(message || '').includes('图不存在')
   }
 
   function mockRunsPage(before) {
@@ -1543,73 +1719,124 @@ function boot() {
     return { ok: true, items: summaries.slice(index + 1).map(normalizeRunSummary) }
   }
 
-  function renderPanelRuns(uuid) {
-    const view = state.views.get(uuid)
-    if (!view) return
-    const record = state.runs.get(uuid) || { status: 'idle', items: [], message: '', hasMore: false, gone: false }
-    view.runNodes.clear()
-    view.runs.replaceChildren()
-    view.runsHint.textContent = ''
+  /** 一条摘要的签名：字段没变就不重建那一行（展开状态与 DOM 都原地保留）。 */
+  function runSignature(item) {
+    return [item.runId, item.status, item.startedText, item.duration, item.label, item.readable, item.reason].join('|')
+  }
+
+  /**
+   * 运行记录区：keyed 更新。
+   * 结构态（加载中 / 空 / 读取失败）与表格态互斥；表格态按 run_id 复用节点，
+   * 只在内容真的变了的时候重建那一行，所以 2 秒轮询不会冲掉展开的记录与滚动位置。
+   */
+  function renderRuns() {
+    const uuid = state.detail.uuid
+    if (!uuid || state.detail.status === 'gone' || state.detail.status === 'failed') return
+    const container = $('detail-runs')
+    const record =
+      state.runs.get(uuid) || { status: 'idle', items: [], message: '', hasMore: false, gone: false }
+    const hint = $('detail-runs-hint')
+    hint.textContent = ''
 
     if (record.status === 'idle' || (record.status === 'loading' && record.items.length === 0)) {
-      view.runs.append(el('p', 'empty small', '正在读取运行记录…'))
+      state.runNodes.clear()
+      setRunsStructure(container, 'loading', () => [el('p', 'empty small', '正在读取运行记录…')])
       return
     }
 
     if (record.status === 'unavailable') {
-      const box = el('div', 'runs-empty')
-      if (record.gone) {
-        // 接口在、图没了：说图没了，别说接口没上线
-        box.append(el('p', 'runs-empty-title', '图不存在或已被删除'))
-        box.append(el('p', 'hint', '这张图已经被删掉了。'))
-        view.runs.append(box)
-        return
-      }
-      box.append(el('p', 'runs-empty-title', '读取运行记录失败'))
-      box.append(el('p', 'hint', record.message || '读取 GET /api/graphs/<uuid>/runs 失败。'))
-      box.append(button('重试', () => loadRuns(uuid, { reset: true })))
-      view.runs.append(box)
+      state.runNodes.clear()
+      setRunsStructure(container, `unavailable|${record.message}`, () => {
+        const box = el('div', 'runs-empty')
+        box.append(el('p', 'runs-empty-title', '读取运行记录失败'))
+        box.append(el('p', 'hint', record.message || '读取 GET /api/graphs/<uuid>/runs 失败。'))
+        box.append(button('重试', () => loadRuns(uuid, { reset: true })))
+        return [box]
+      })
       return
     }
 
     if (!record.items.length) {
       // 走到这里就是接口 200 + 空数组（读失败 / 404 在上面两支已经处理）：
       // 超时 / 进程级失败是钩子来不及写记录，属必然，不是记录功能坏了；其余不提。
-      const detail = state.details.get(uuid)
-      const runState = detail && detail.run && typeof detail.run.state === 'string' ? detail.run.state : 'idle'
-      view.runs.append(el('p', 'empty small runs-empty-note', runsEmptyText(runState)))
-      if (record.status === 'loading') view.runsHint.textContent = '刷新中…'
+      state.runNodes.clear()
+      const run = state.detail.data && state.detail.data.run ? state.detail.data.run : normalizeRunState(null)
+      setRunsStructure(container, `empty|${run.state}`, () => {
+        const note = el('p', 'empty small runs-empty-note', runsEmptyText(run.state))
+        if (record.status === 'loading') hint.textContent = '刷新中…'
+        return [note]
+      })
       return
     }
 
-    const head = el('div', 'runs-head')
-    head.append(
-      el('span', '', '状态'),
-      el('span', '', '开始时间'),
-      el('span', '', '耗时'),
-      el('span', '', 'run_id'),
-      el('span', ''),
-    )
-    view.runs.append(head)
-    record.items.forEach((item, index) => view.runs.append(buildRunRow(view, item, index)))
+    container.dataset.mode = 'table'
+    container.dataset.key = ''
+    const desired = []
+    if (!container.querySelector('.runs-head')) {
+      const head = el('div', 'runs-head')
+      head.append(
+        el('span', '', '状态'),
+        el('span', '', '开始时间'),
+        el('span', '', '耗时'),
+        el('span', '', 'run_id'),
+        el('span', ''),
+      )
+      container.prepend(head)
+    }
+    desired.push(container.querySelector('.runs-head'))
+
+    const seen = new Set()
+    record.items.forEach((item, index) => {
+      const key = item.runId || `row-${index}`
+      seen.add(key)
+      const signature = runSignature(item)
+      let node = state.runNodes.get(key)
+      if (!node || node.signature !== signature) {
+        if (node) node.wrap.remove()
+        node = buildRunRow(item, key)
+        node.signature = signature
+        state.runNodes.set(key, node)
+      }
+      desired.push(node.wrap)
+    })
+    for (const [key, node] of [...state.runNodes]) {
+      if (seen.has(key)) continue
+      node.wrap.remove()
+      state.runNodes.delete(key)
+      if (state.openRuns.get(uuid) === key) state.openRuns.delete(uuid)
+      state.runDetails.delete(detailKey(uuid, key))
+    }
     if (record.hasMore) {
       const last = [...record.items].reverse().find((item) => item.runId)
-      view.runs.append(
-        button(
-          '加载更早的记录',
-          () => {
-            if (last) loadRuns(uuid, { before: last.runId })
-          },
-        ),
+      desired.push(
+        button('加载更早的记录', () => {
+          if (last) loadRuns(uuid, { before: last.runId })
+        }),
       )
     }
-    view.runsHint.textContent = record.status === 'loading' ? '刷新中…' : `共 ${record.items.length} 条`
-    syncRunRows(view)
-    restoreScroll(view)
+
+    // 顺序化：只在位置不对时 insertBefore（移动已有节点不清它的展开/滚动）
+    desired.forEach((node, index) => {
+      if (container.childNodes[index] !== node) {
+        container.insertBefore(node, container.childNodes[index] || null)
+      }
+    })
+    while (container.childNodes.length > desired.length) container.lastChild.remove()
+
+    hint.textContent = record.status === 'loading' ? '刷新中…' : `共 ${record.items.length} 条`
+    syncRunRows()
+    restoreScroll()
   }
 
-  function buildRunRow(view, item, index) {
-    const key = item.runId || `row-${index}`
+  /** 非表格态的整块内容：内容签名没变就不重建（避免闪烁与滚动回顶）。 */
+  function setRunsStructure(container, key, build) {
+    if (container.dataset.mode === 'message' && container.dataset.key === key) return
+    container.dataset.mode = 'message'
+    container.dataset.key = key
+    container.replaceChildren(...build())
+  }
+
+  function buildRunRow(item, key) {
     const wrap = el('div', 'run')
     wrap.dataset.key = key
 
@@ -1633,23 +1860,24 @@ function boot() {
     collapse.append(inner)
     collapse.inert = true
     collapse.setAttribute('aria-hidden', 'true')
-    row.addEventListener('click', () => toggleRun(view, key))
+    row.addEventListener('click', () => toggleRun(key))
 
     wrap.append(row, collapse)
-    view.runNodes.set(key, { row, collapse, detail, item, key })
-    return wrap
+    return { wrap, row, collapse, detail, item, key, signature: '' }
   }
 
-  function toggleRun(view, key) {
-    const current = state.openRuns.get(view.uuid)
-    if (current === key) state.openRuns.delete(view.uuid)
-    else state.openRuns.set(view.uuid, key)
-    syncRunRows(view)
+  function toggleRun(key) {
+    const uuid = state.detail.uuid
+    if (!uuid) return
+    if (state.openRuns.get(uuid) === key) state.openRuns.delete(uuid)
+    else state.openRuns.set(uuid, key)
+    syncRunRows()
   }
 
-  function syncRunRows(view) {
-    const openKey = state.openRuns.get(view.uuid)
-    for (const node of view.runNodes.values()) {
+  function syncRunRows() {
+    const uuid = state.detail.uuid
+    const openKey = state.openRuns.get(uuid)
+    for (const node of state.runNodes.values()) {
       const open = node.key === openKey
       node.row.setAttribute('aria-expanded', open ? 'true' : 'false')
       node.collapse.classList.toggle('is-open', open)
@@ -1663,8 +1891,8 @@ function boot() {
         )
         continue
       }
-      ensureRunDetail(view.uuid, node.item.runId)
-      renderRunDetailFor(view.uuid, node.item.runId)
+      ensureRunDetail(uuid, node.item.runId)
+      renderRunDetailFor(uuid, node.item.runId)
     }
   }
 
@@ -1691,10 +1919,9 @@ function boot() {
 
     const result = await request(`/api/graphs/${uuid}/runs/${encodeURIComponent(runId)}`)
     if (!result.ok) {
-      const message = explainFailure(result)
       state.runDetails.set(
         key,
-        result.status === 404 ? { status: 'missing', message } : { status: 'error', message },
+        result.status === 404 ? { status: 'missing', message: explainFailure(result) } : { status: 'error', message: explainFailure(result) },
       )
     } else {
       const body = result.payload
@@ -1717,13 +1944,12 @@ function boot() {
   }
 
   function renderRunDetailFor(uuid, runId) {
-    const view = state.views.get(uuid)
-    if (!view) return
-    const node = view.runNodes.get(runId)
+    if (state.detail.uuid !== uuid) return
+    const node = state.runNodes.get(runId)
     if (!node) return
     const record = state.runDetails.get(detailKey(uuid, runId)) || { status: 'loading' }
     node.detail.replaceChildren(buildRunDetailBody(uuid, runId, record))
-    restoreScroll(view)
+    restoreScroll()
   }
 
   function buildRunDetailBody(uuid, runId, record) {
@@ -1738,10 +1964,12 @@ function boot() {
     }
     if (record.status === 'error') {
       fragment.append(el('p', 'note', `读取这条记录失败：${record.message}`))
-      fragment.append(button('重试', () => {
-        state.runDetails.delete(detailKey(uuid, runId))
-        ensureRunDetail(uuid, runId)
-      }))
+      fragment.append(
+        button('重试', () => {
+          state.runDetails.delete(detailKey(uuid, runId))
+          ensureRunDetail(uuid, runId)
+        }),
+      )
       return fragment
     }
     fragment.append(el('p', 'note muted', '正在读取记录…'))
@@ -1783,9 +2011,7 @@ function boot() {
     fragment.append(facts)
 
     if (run.newer) {
-      fragment.append(
-        el('p', 'note', `这条记录来自更新的版本（v${run.version}），只显示认得的字段。`),
-      )
+      fragment.append(el('p', 'note', `这条记录来自更新的版本（v${run.version}），只显示认得的字段。`))
     }
     if (run.truncated) fragment.append(el('p', 'note muted', '记录被截断：超长预览或整条记录被压缩过。'))
     if (run.error) fragment.append(el('p', 'note is-fail', `本轮错误：${run.error}`))
@@ -1871,17 +2097,17 @@ function boot() {
     return list
   }
 
-  // -- 本页执行结果（原详情里的那套，搬进面板） --------------------------
-  function renderPanelResult(view, detail) {
-    const uuid = view.uuid
+  // -- 日志 / 执行结果区（沿用现有面板那一套） ----------------------------
+  function renderResult(data) {
+    const uuid = state.detail.uuid
     const entry = state.lastRun && state.lastRun.uuid === uuid ? state.lastRun : null
     const live = entry && entry.result ? entry.result : null
     // 本次执行在 POST 阶段就黄了（超时被中止 / 图不存在 / 后端拒绝）：没有结构化结果
     const failure = !live && entry && entry.failure ? entry.failure : null
-    const last = detail.last_result || null
-    const run = (detail && detail.run) || normalizeRunState(null)
-    const box = view.result
-    const idle = view.resultIdle
+    const last = (data && data.last_result) || null
+    const run = (data && data.run) || normalizeRunState(null)
+    const box = $('detail-result')
+    const idle = $('detail-result-idle')
 
     // 轮询每 2 秒都会走一遍这里：内容没变就别重建 DOM（会打断 <details> 与滚动）
     const key = live
@@ -1891,8 +2117,8 @@ function boot() {
         : last
           ? `last:${last.run_id || ''}:${String(last.ok)}:${String(last.truncated)}:${run.state}`
           : 'none'
-    if (view.resultKey === key) return
-    view.resultKey = key
+    if (state.resultKey === key) return
+    state.resultKey = key
 
     if (!live && !failure && !last) {
       box.hidden = true
@@ -1902,48 +2128,52 @@ function boot() {
     box.hidden = false
     idle.hidden = true
 
-    view.resultErrors.replaceChildren()
-    view.resultNodes.replaceChildren()
-    view.resultLine.classList.remove('is-timeout')
+    const errorsBox = $('detail-result-errors')
+    const nodesBox = $('detail-result-nodes')
+    const line = $('detail-result-line')
+    const truncated = $('detail-result-truncated')
+    errorsBox.replaceChildren()
+    nodesBox.replaceChildren()
+    line.classList.remove('is-timeout')
 
     if (failure) {
       // 不给节点结果，也不回落到上一次成功：这句只描述本次
-      view.resultLine.textContent = failure.text
-      view.resultLine.classList.toggle('is-timeout', failure.tone === 'timeout')
-      view.resultTruncated.hidden = true
-      view.resultRawTitle.textContent = '本次执行结果 JSON'
-      setRawJson(view, { ok: false, error: failure.text })
+      line.textContent = failure.text
+      line.classList.toggle('is-timeout', failure.tone === 'timeout')
+      truncated.hidden = true
+      $('detail-result-raw-title').textContent = '本次执行结果 JSON'
+      setRawJson({ ok: false, error: failure.text })
       return
     }
 
     if (live) {
       const flow = live.flow || {}
-      view.resultLine.textContent =
+      line.textContent =
         `本次执行${live.ok ? '成功' : '失败'} · 用时 ${formatDuration(flow.duration_ms)}` +
         ` · run_id ${flow.run_id ?? '—'} · 引擎 ${flow.engine ?? '—'}`
-      view.resultTruncated.hidden = !live.truncated
-      view.resultRawTitle.textContent = '本次执行结果 JSON'
+      truncated.hidden = !live.truncated
+      $('detail-result-raw-title').textContent = '本次执行结果 JSON'
       for (const message of live.errors || []) {
-        view.resultErrors.append(el('li', '', summarize(message, 300)))
+        errorsBox.append(el('li', '', summarize(message, 300)))
       }
       for (const node of orderNodes(live.nodes, live.order)) {
-        view.resultNodes.append(renderNode(node))
+        nodesBox.append(renderNode(node))
       }
-      if (!view.resultNodes.children.length) {
-        view.resultNodes.append(el('li', 'node-none', '这次执行没有返回节点结果。'))
+      if (!nodesBox.children.length) {
+        nodesBox.append(el('li', 'node-none', '这次执行没有返回节点结果。'))
       }
-      setRawJson(view, live)
+      setRawJson(live)
       return
     }
 
     // 超时那轮平台连摘要都没落（last_result 是 ok:false + 两个 null）：
     // 只说超时，不写「失败」，也不拿 — 去填 run_id / 用时
     if (run.state === 'timeout') {
-      view.resultLine.textContent = '最近一次：执行超时，未产出结果'
-      view.resultLine.classList.add('is-timeout')
-      view.resultTruncated.hidden = true
-      view.resultRawTitle.textContent = '最近执行摘要 JSON'
-      setRawJson(view, last)
+      line.textContent = '最近一次：执行超时，未产出结果'
+      line.classList.add('is-timeout')
+      truncated.hidden = true
+      $('detail-result-raw-title').textContent = '最近执行摘要 JSON'
+      setRawJson(last)
       return
     }
 
@@ -1953,10 +2183,10 @@ function boot() {
     if (seconds !== null) parts.push(`用时 ${formatDuration(seconds)}`)
     if (typeof last.run_id === 'string' && last.run_id) parts.push(`run_id ${last.run_id}`)
     const detailHint = parts.length > 1 ? '（平台只保存摘要；完整节点结果要在本页执行一次）' : ''
-    view.resultLine.textContent = `${parts.join(' · ')}${detailHint}`
-    view.resultTruncated.hidden = true
-    view.resultRawTitle.textContent = '最近执行摘要 JSON'
-    setRawJson(view, last)
+    line.textContent = `${parts.join(' · ')}${detailHint}`
+    truncated.hidden = true
+    $('detail-result-raw-title').textContent = '最近执行摘要 JSON'
+    setRawJson(last)
   }
 
   function renderNode(node) {
@@ -1986,14 +2216,14 @@ function boot() {
     return item
   }
 
-  function setRawJson(view, payload) {
+  function setRawJson(payload) {
     let text
     try {
       text = JSON.stringify(payload, null, 2)
     } catch {
       text = '（结果无法序列化）'
     }
-    view.resultJson.textContent =
+    $('detail-result-json').textContent =
       text.length > RAW_JSON_LIMIT ? `${text.slice(0, RAW_JSON_LIMIT)}\n…（JSON 过长，已截断显示）` : text
   }
 
@@ -2003,7 +2233,7 @@ function boot() {
   const ABORT_PROBE_DELAYS = [0, 400, 400]
   const ABORT_PENDING_TEXT = '执行被中止，正在确认原因…'
 
-  /** 读一张图的运行态（已归一）；读不到 / 形状不对返回 null。mock-run 与 loadDetails 同口径。 */
+  /** 读一张图的运行态（已归一）；读不到 / 形状不对返回 null。mock-run 与 refreshDetail 同口径。 */
   async function probeRunState(uuid) {
     if (mock.run) return normalizeRunState(mockRunPayload())
     try {
@@ -2021,7 +2251,7 @@ function boot() {
    * 2) 立即读详情；run.state 已定案就收工，否则等 400ms 再读，共 3 次；
    * 3) timeout -> 警示色「执行超时，已中止（上限 N 秒）」；failed / idle / ended -> 红「执行失败：…」；
    *    3 次都定不下来（仍 running 或读不到详情）-> 警示色且不带秒数。
-   * 返回定案结果：'timeout' | 'failed' | 'unknown'，供面板写「本次执行…」。
+   * 返回定案结果：'timeout' | 'failed' | 'unknown'，供结果区写「本次执行…」。
    */
   async function resolveAbortNotice(uuid, message) {
     notify('info', ABORT_PENDING_TEXT)
@@ -2043,6 +2273,10 @@ function boot() {
     return 'unknown'
   }
 
+  /**
+   * 执行：在二级页就地跑——状态条与结果区自己变，不弹整页提示（notice 仍留一条）。
+   * 列表页没有执行按钮，所以这里只处理详情页当前这张图。
+   */
   async function runGraph(uuid) {
     if (state.running.has(uuid)) return
     state.running.add(uuid)
@@ -2084,7 +2318,7 @@ function boot() {
       state.running.delete(uuid)
       render()
       // 第三种拉运行记录的时机：该图执行结束
-      if (state.detailUuid === uuid) loadRuns(uuid, { reset: true })
+      if (state.route.view === 'detail' && state.detail.uuid === uuid) loadRuns(uuid, { reset: true })
       refresh()
     }
   }
@@ -2121,14 +2355,13 @@ function boot() {
     }
     try {
       await api(`/api/graphs/${uuid}`, { method: 'DELETE' })
-      if (state.detailUuid === uuid) state.detailUuid = ''
-      const view = state.views.get(uuid)
-      if (view) {
-        view.el.remove()
-        state.views.delete(uuid)
-      }
-      forgetGraph(uuid)
+      state.detailListRefreshed.add(uuid)
       notify('success', `已删除「${label}」`)
+      // 删除成功 -> 清 hash 回列表（不许停在刚被删的图上）
+      if (state.route.view === 'detail' && state.route.uuid === uuid) {
+        backToList()
+        return
+      }
       await refresh()
     } catch (err) {
       notify('error', `删除失败：${err.message}`)
@@ -2154,10 +2387,56 @@ function boot() {
     }
   }
 
+  /** 当前视图渲染一次（两个视图互斥；渲染函数自己判断状态）。 */
+  function render() {
+    if (state.route.view === 'detail') renderDetail()
+    else renderList()
+  }
+
   // -- 绑定 --------------------------------------------------------------
   $('refresh').addEventListener('click', () => refresh())
   $('submit').addEventListener('click', () => $('zip').click())
   $('zip').addEventListener('change', submitFile)
+  $('detail-copy').addEventListener('click', () => {
+    const uuid = state.route.view === 'detail' ? state.route.uuid : ''
+    copyUuid(uuid)
+  })
+  $('detail-back').addEventListener('click', () => backToList())
+  $('detail-gone-back').addEventListener('click', () => backToList())
+  $('detail-failed-back').addEventListener('click', () => backToList())
+  $('detail-retry').addEventListener('click', () => {
+    if (state.route.view !== 'detail') return
+    const uuid = state.route.uuid
+    state.detail = { uuid, status: 'loading', message: '', data: null }
+    renderDetail()
+    // 上一次没读到的图定义/运行记录也一起重试（只重试失败的，不无谓重拉已就绪的）
+    loadFlow(uuid)
+    loadRuns(uuid, { reset: true })
+    refresh()
+    schedule()
+  })
+  $('detail-run-btn').addEventListener('click', () => {
+    if (state.route.view === 'detail') runGraph(state.route.uuid)
+  })
+  $('detail-reinit-btn').addEventListener('click', () => {
+    if (state.route.view === 'detail') reinitGraph(state.route.uuid)
+  })
+  $('detail-remove-btn').addEventListener('click', () => {
+    if (state.route.view === 'detail') removeGraph(state.route.uuid)
+  })
+  $('detail-refresh-runs').addEventListener('click', () => {
+    const uuid = state.detail.uuid
+    if (!uuid) return
+    loadFlow(uuid)
+    loadRuns(uuid, { reset: true })
+  })
+  $('detail-preview').addEventListener('scroll', saveScroll, { passive: true })
+  window.addEventListener('scroll', saveScroll, { passive: true })
+  window.addEventListener('hashchange', () => {
+    applyRoute()
+    refresh()
+    schedule()
+  })
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) refresh()
   })
@@ -2176,7 +2455,10 @@ function boot() {
   }
   // 1 秒一跳：running 的数字在两次轮询之间也要动，不能卡住
   window.setInterval(tickRuns, 1000)
+
+  applyRoute() // 首次进站就按 hash 落到一级或二级（非法 hash 在这里被清掉）
   refresh()
+  schedule()
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') boot()
