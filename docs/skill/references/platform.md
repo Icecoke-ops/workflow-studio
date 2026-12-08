@@ -28,7 +28,7 @@ python -m wfplatform delete <uuid>
 ```
 
 - 默认监听 `http://127.0.0.1:8680`（`PLATFORM_PORT` 可改）。
-- 三个环境变量：`PLATFORM_PORT`、`PLATFORM_DATA_DIR`（图定义根，默认 `wfplatform/data`）、`PLATFORM_WORKSPACE_DIR`（工作区根，默认 `wfplatform/workspace`）。
+- 四个环境变量：`PLATFORM_PORT`、`PLATFORM_DATA_DIR`（图定义与运行记录的根，默认 `wfplatform/data`）、`PLATFORM_WORKSPACE_DIR`（工作区根，默认 `wfplatform/workspace`）、`PLATFORM_RUN_LOG_HOOK`（运行记录钩子路径；给了就照用，**空串表示关掉运行记录**，不给就用仓库自带的 `hooks/run_log`）。
 - 其余配置集中在 `wfplatform/config.py`（见 §7）。
 - CLI 是**短命进程**：每条命令自己恢复清单，命令结束就停掉自己起的子进程。因此：
   - `submit --wait` 会等到初始化结束，打印 `uuid  status  name`；
@@ -57,7 +57,7 @@ python -m wfplatform delete <uuid>
 
 - base：`http://127.0.0.1:8680`（默认；换端口时同步改）。
 - 只允许来源 IP 在白名单里的请求（默认仅 `127.0.0.1`、`::1`，支持 CIDR），否则 `403`；**只校验 IP，不校验端口**，也没有 token。
-- 错误统一 `{"ok": false, "error": "<文案>"}` + 状态码；**成功响应形状各不相同**，注意有的没有 `ok` 包装（列表就是裸数组）。
+- 错误统一 `{"ok": false, "error": "<文案>"}` + 状态码；**成功响应形状各不相同**，注意有的没有 `ok` 包装：`GET /api/graphs` 与 `GET /api/graphs/{uuid}/runs` 是裸数组，`/runs/{run_id}` 与 `/flow` 是裸对象。
 - 请求 / 响应都是 UTF-8 JSON；只有 `POST /api/graphs` 的 body 是 zip 原始字节。
 
 ### GET /api/graphs
@@ -123,6 +123,7 @@ curl -sS -X POST http://127.0.0.1:8680/api/graphs \
 | `400` | `{"ok":false,"error":"不是有效的 zip 包"}` | body 不是 zip |
 | `400` | `{"ok":false,"error":"包内只允许 flow.json 与 plugins/（发现其它顶层内容）"}` | 包结构不合法（文案随原因变化） |
 | `400` | `{"ok":false,"error":"图数量已达上限（16）"}` | 已存在 16 张图 |
+| `400` | `{"ok":false,"error":"Content-Length 不合法"}` | `Content-Length` 不是整数 |
 | `411` | `{"ok":false,"error":"缺少 Content-Length"}` | 没声明长度 |
 | `413` | `{"ok":false,"error":"图包超过大小上限（20971520 字节）"}` | zip > 20 MiB |
 
@@ -141,13 +142,51 @@ curl -sS http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc44bf82
   "created_at": "2026-12-01T10:26:35+08:00",
   "status": "ready",
   "error": null,
-  "last_result": {"ok": true, "run_id": "20261201-102635-7b34", "duration_ms": 619.9}
+  "last_result": {"ok": true, "run_id": "20261201-102635-7b34", "duration_ms": 619.9},
+  "run": {
+    "state": "ended",
+    "started_at": "2026-12-01T10:26:35.819+08:00",
+    "elapsed_ms": 620,
+    "pid": 26880,
+    "cpu_ms": 498,
+    "peak_rss_mb": 64.7,
+    "timeout_s": null
+  }
 }
 ```
 
 - `error`：`status=error` 时的原因，否则 `null`。
 - `last_result`：当前平台进程里最近一次 `run` 的摘要 `{ok, run_id, duration_ms}`；没跑过或平台重启后为 `null`。
+- `run`：最近一轮执行的状态与用量，七键，见下节。
 - UUID 不存在或格式不合法：`404` + `{"ok":false,"error":"图不存在"}`。
+
+### run 对象
+
+`run` 是**最近一轮执行**的状态与用量。列表和详情里的 `run` 是同一个 `manager.run_info()` 的结果，形状一致：
+
+```json
+{
+  "state": "ended",
+  "started_at": "2026-12-08T13:30:07.525+08:00",
+  "elapsed_ms": 407,
+  "pid": 26928,
+  "cpu_ms": 531,
+  "peak_rss_mb": 65.2,
+  "timeout_s": null
+}
+```
+
+- `state`：`idle` → `running` → `ended` / `failed` / `timeout`，五个取值。新图、以及平台重启后的图都是 `idle`。
+- `started_at`：本轮开始时刻（带时区 ISO 8601）；没跑过是 `null`。
+- `elapsed_ms`：本轮用时；`running` 时是**现算**的「到现在为止」，不缓存旧值；结束 / 超时后是定稿总时长，`idle` 时是 `null`。
+- `pid`：执行用的子进程（`idle` 时 `null`）；`cpu_ms` / `peak_rss_mb` 取自子进程用量采样。**取不到是 `null`，不是 `0`**，也不估算。
+- `timeout_s`：**只在 `state=timeout` 时**是整数秒（`RUN_TIMEOUT`，默认 `300`），其余状态一律 `null`。要判超时就认 `state` / 错误里的 `code`，别去解析错误文案拿这个值。
+- 三种结束状态分得很清楚：
+  - `ended`：跑完且 `ok:true`，图仍 `ready`；
+  - `failed`：本轮没成功。**节点报错**是 `200 + ok:false`（图仍 `ready`，`last_result.ok=false`）；**worker 崩溃 / 协议异常**是图置 `error` + `409`；
+  - `timeout`：超过 `RUN_TIMEOUT`，图**置 `error`**，`409` 且带 `code:"run_timeout"`。
+- `run` 只在内存里：平台重启后所有图回到 `pending`，`run` 一律 `idle`、其余键 `null`，**不从磁盘恢复**「上次跑成什么样」。
+- `run` 和 `/runs` 的运行记录不是一回事：`run` 是内存里的**最近一轮**、一张图一份、重启回 `idle`；记录是**每轮一个文件**、由 `hooks/run_log` 钩子写。超时 / 强杀那一轮 `run.state` 会变成 `timeout` / `failed`，却**不产生记录**。资源字段（`cpu_ms` / `peak_rss_mb`）**只有 `run` 里有**，§10 的运行记录不记资源。要看历史用 `GET /api/graphs/{uuid}/runs`。
 
 ### POST /api/graphs/{uuid}/run
 
@@ -245,7 +284,10 @@ curl -sS -X POST http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc
 | 状态码 | 形状 | 场景 |
 |---|---|---|
 | `404` | `{"ok":false,"error":"图不存在"}` | UUID 不存在 / 不合法 |
-| `409` | `{"ok":false,"error":"<原因>"}` | 图处于 `error`、初始化失败、worker 崩溃、执行超时（`执行超时（300 秒）`）、初始化超时 |
+| `409` | `{"ok":false,"error":"执行超时（300 秒）","code":"run_timeout"}` | 单次执行超 `RUN_TIMEOUT`（**唯一带 `code` 的 409**） |
+| `409` | `{"ok":false,"error":"<原因>"}` | 其余 409：图处于 `error`（`图未就绪` / `图处于错误状态` / 失败原文）、初始化失败或初始化超时、worker 崩溃（`执行子进程意外退出（...）`）、结果序列化失败 |
+
+- **只有执行超时带 `code`**，其它 409（`图未就绪` / `图处于错误状态` / 初始化失败 / 崩溃 / 序列化失败）都没有这个键。调用方判超时认 `code == "run_timeout"`，**不许匹配 `error` 文案**：同一个 409 还承载别的失败，文案里的 `300 秒` 也会跟着 `RUN_TIMEOUT` 变。
 
 ### 结果大小上限
 
@@ -289,9 +331,115 @@ curl -sS -X POST http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc
 curl -sS -X DELETE http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc44bf82
 ```
 
-- `200` + `{"ok": true}`：停 worker、删图定义目录、删工作区（数据一起删）。
+- `200` + `{"ok": true}`：停 worker、删图定义目录、删工作区（数据一起删）**、连带删运行记录目录**（`<PLATFORM_DATA_DIR>/runs/<uuid>/`，删不掉只记日志，不回错）。
 - `404`：UUID 不存在。
 - `500`：删除落盘失败（`{"ok":false,"error":"..."}`）。
+
+### GET /api/graphs/{uuid}/runs
+
+这张图的运行记录**摘要**，新到旧。记录由官方钩子 `hooks/run_log` 写（一次运行一个文件 `<PLATFORM_DATA_DIR>/runs/<uuid>/<run_id>.json`），平台只读，自己不写记录。
+
+```bash
+curl -sS 'http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc44bf82/runs?limit=20&before=20261201-102635-7b34'
+```
+
+`200`，**裸数组**（没有 `ok` 包装），每条只有摘要五键：
+
+| 键 | 说明 |
+|---|---|
+| `run_id` | 引擎的 `Execution.run_id`，也是翻页游标 |
+| `status` | `ok` \| `failed`（本轮有异常或 `errors` 非空即 `failed`） |
+| `started_at` | 带时区 ISO 8601；缺这个字段的记录排最后 |
+| `duration_ms` | 整轮耗时 |
+| `label` | 人类标签，平台传的是图名 |
+
+```json
+[
+  {"run_id": "20261201-102635-7b34", "status": "ok", "started_at": "2026-12-01T10:26:35.819+08:00", "duration_ms": 619.9, "label": "平台最小示例：读 CSV 选列写回"}
+]
+```
+
+- `limit`：默认 `50`，上限 `200`（给大了按 200 算）；非正整数回 `400` + `{"ok":false,"error":"limit 必须是正整数"}`。
+- `before`：传上一页最后一条的 `run_id`，从那条**之后**（更旧的一侧）接着取；该 `run_id` 不存在就当作从头取。
+- 记录目录不存在（没跑过，或被强杀那一轮没落文件）是**空数组 `[]`**，不是错误。
+- 坏记录（不是 JSON、不是对象）**跳过**，不会因为一条坏文件回 `500`。
+- 历史不保证永久：每轮 `run` 结束后按 `RUN_LOG_RETENTION_DAYS=90` 天、每图 `RUN_LOG_MAX_RECORDS=5000` 条清理旧记录（删整份文件）。
+- 读出口**已脱敏**：路径换成 `<graph>` / `<workspace>` / `<studio>` / `<home>` / `<path>` 这类占位符。
+- 图不存在：`404` + `{"ok":false,"error":"图不存在"}`。
+
+### GET /api/graphs/{uuid}/runs/{run_id}
+
+单条**完整记录**（格式见 `docs/CONTRACT.md` §10：`v` / `run_id` / `status` / `started_at` / `duration_ms` / `label` / `source` / `input` / `output` / `errors` / `error` / `truncated`）。
+
+```bash
+curl -sS http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc44bf82/runs/20261201-102635-7b34
+```
+
+`200`，**裸对象**（没有 `ok` 包装）：
+
+```json
+{
+  "v": 1,
+  "run_id": "20261201-102635-7b34",
+  "status": "ok",
+  "started_at": "2026-12-01T10:26:35.819+08:00",
+  "duration_ms": 619.9,
+  "label": "平台最小示例：读 CSV 选列写回",
+  "source": "<graph>/flow.json",
+  "input": {"env": {"workspace": "<workspace>"}},
+  "output": {"select": {"table": "DataFrame shape=(2, 1), columns=[a]"}},
+  "errors": {},
+  "error": null,
+  "truncated": false
+}
+```
+
+- `output` 只记**末端节点**（出度为 0）的 `端口 → 预览字符串`，每个预览截到 600 字符，被截过的记录 `truncated=true`。
+- `input.env` 里的密钥类键（`token` / `secret` / `password` / `credential` / `api_key` 等）**落盘时已换成 `"<redacted>"`**；路径则在这个读出口才脱敏（见上）。
+- 未知 `run_id`、记录文件坏掉、`run_id` 不合形（含 `/`、`..`、超长）一律 `404` + `{"ok":false,"error":"没有这条运行记录"}`。
+- 图不存在：`404` + `{"ok":false,"error":"图不存在"}`。
+- v1 边界：执行超时或子进程被强杀那一轮**不会产生记录**（钩子的 `finally` 来不及跑），只能从 `run.state`（`timeout` / `failed`）看到。
+
+### DELETE /api/graphs/{uuid}/runs
+
+清空这张图的运行记录：
+
+```bash
+curl -sS -X DELETE http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc44bf82/runs
+```
+
+- `200` + `{"ok": true}`：删掉记录目录下的 `*.json`；**目录本身、图、工作区都留着**。
+- 删不存在的记录算成功（幂等），不回 `404`。
+- 有记录没删掉（权限 / 占用）：`500` + `{"ok":false,"error":"运行记录删除失败"}`，不假装已经清完。
+- 图不存在：`404` + `{"ok":false,"error":"图不存在"}`。
+- 和 `DELETE /api/graphs/{uuid}` 的区别：那个连记录目录一起删，也不保留图与工作区。
+
+### GET /api/graphs/{uuid}/flow
+
+回磁盘上的 `flow.json` 本体（图定义，**不是运行结果**）：
+
+```bash
+curl -sS http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc44bf82/flow
+```
+
+`200`，**裸对象** = `flow.json` 解析后的内容。顶层就是 flow 自己的字段，没有 `ok` 包装，也不加任何平台字段：
+
+```json
+{
+  "name": "两节点：读取 CSV 后选列",
+  "env": {"INPUT": "data.csv"},
+  "nodes": [
+    {"id": "load", "plugin": "dataio", "component": "LoadCSV", "config": {"path": "${INPUT}"}},
+    {"id": "select", "plugin": "table", "component": "SelectColumns", "config": {"columns": ["a"]}, "inputs": {"data": {"from": "load", "port": "table"}}}
+  ]
+}
+```
+
+- 读的是 `<PLATFORM_DATA_DIR>/graphs/<uuid>/flow.json`，按 `utf-8-sig` 解码（可带 BOM）。示例里节点 `config` 有省略。
+- 图不存在：`404` + `{"ok":false,"error":"图不存在"}`；图目录里没有 `flow.json`：`404` + `{"ok":false,"error":"图定义不存在"}`。
+- 读不出来：`500` + `{"ok":false,"error":"图定义读取失败"}`；内容不是合法 JSON：`500` + `{"ok":false,"error":"图定义不是合法的 JSON"}`。
+- 只读，没有写接口：改图只能删掉重发（§8）。
+- ⚠️ 这个接口**原样回文件内容，不做路径脱敏**：它和运行记录那两个接口不同——`flow.json` 里若写着本机绝对路径（插件目录、`env` 里的路径、节点 `config` 里的本地路径），会原样出现在响应里。
 
 ### 其它
 
@@ -363,6 +511,10 @@ curl -sS -X POST http://127.0.0.1:<项目服务端口>/api/publish \
 | `ALLOWED_IPS` | `["127.0.0.1", "::1"]` | 来源 IP 白名单，支持 CIDR；**不校验端口**，不在名单回 `403` |
 | `DATA_DIR` | `wfplatform/data` | 环境变量 `PLATFORM_DATA_DIR` 可改 |
 | `WORKSPACE_DIR` | `wfplatform/workspace` | 环境变量 `PLATFORM_WORKSPACE_DIR` 可改 |
+| `RUNS_DIR` | `wfplatform/data/runs` | 运行记录根（每图一个子目录），随 `DATA_DIR` 走 |
+| `RUN_LOG_HOOK` | 仓库自带的 `hooks/run_log` | 环境变量 `PLATFORM_RUN_LOG_HOOK` 可改；**空串 = 关掉运行记录** |
+| `RUN_LOG_RETENTION_DAYS` | `90` | 运行记录保留天数（读侧删整份文件） |
+| `RUN_LOG_MAX_RECORDS` | `5000` | 每张图最多保留的记录条数 |
 | `MAX_GRAPHS` | `16` | 图数量上限 |
 | `INIT_TIMEOUT` | `60` 秒 | 子进程启动 / 初始化超时 |
 | `RUN_TIMEOUT` | `300` 秒 | 单次执行超时 |
@@ -381,6 +533,6 @@ curl -sS -X POST http://127.0.0.1:<项目服务端口>/api/publish \
 - 没有图更新 / 替换接口：`DELETE` 旧图后重新提交；`init` 只重初始化同一份定义。
 - 没有文件读写、目录浏览接口：工作区数据靠宿主 / 部署侧放入，或图自己写。
 - 没有取消执行、进度推送、日志流：`run` 同步阻塞到结束或超时。
-- 没有认证、多租户、配额、分页、搜索。
+- 没有认证、多租户、配额、搜索；分页只有 `GET /api/graphs/{uuid}/runs` 的 `limit` + `before` 一种。
 - 一张图一个 worker 进程；`MAX_GRAPHS=16`。
 - 结果只按 §3 的规则截断，不保证非表格值一定小于 1 MB。
