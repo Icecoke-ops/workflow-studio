@@ -1,30 +1,6 @@
-"""官方钩子：把每一轮运行写成一条记录（记录格式见 docs/CONTRACT.md §9.8 / §10）。
+"""官方钩子：把每一轮运行写成 ``<run_log_dir>/<run_id>.json``，一次运行一个文件。
 
-    python -m engine run --hook hooks/run_log -e run_log_dir=runs <工作流>
-
-**一次运行一个文件**：``<run_log_dir>/<run_id>.json``，内容是 §10 那一个 JSON 对象。
-同一张图可能同时有多个 worker 进程（每次 init 起新进程，``python -m wfplatform run``
-也会另起一个跑同一张图），所以不追加共享文件——各写各的文件、原子替换，谁都不会
-串到谁的半行上。保留与清理是读取方的事。
-
-只注册 ``workflow_loaded``（只读留原始 JSON，用来算末端节点）与 ``env_ready``
-（只读留合并后的 ``env``，脱敏后入档），并定义 ``serve(execution)`` 驱动整轮：
-先 ``execution.run_all()``，再在 ``finally`` 里写记录。用 ``serve`` 而不是 ``run_end``
-是因为 ``run_once`` 不发 ``run_end``（§9.3），常驻调用方（运行平台）走的是
-「prepare 一次、run_once 多轮」，只有 ``serve`` 两条路都记得到，且引擎零改动。
-
-硬约束（§9.8）：
-
-1. 写记录的任何失败一律自己吞掉——往 stderr 打一行警告、放弃本条、**绝不外抛**
-   （§9.2：回调抛异常 = 中止整个运行）；反过来 ``execution.run_all()`` 抛出的
-   运行期异常**原样上抛**，那是运行结果，不是日志故障。
-2. 只读 ``execution``：不碰 ``values`` / ``results`` / ``status`` / ``errors`` 的内容，
-   不改运行结果。
-3. 一次运行一个文件，原子写（同目录临时文件 + ``os.replace``）：不追加、不重写
-   别人的文件、不合并。
-4. ``duration_ms`` 自己测：``execution.duration_ms`` 在 ``serve`` 返回之后才填。
-5. 不能与 ``http_debug`` 同时用（v1 只有一个 ``--hook``）：需要交互调试的会话
-   不要挂 ``run_log``。
+硬约束见 ``docs/CONTRACT.md`` §9.8 官方钩子；记录格式见 §10 运行记录格式（v1）。
 """
 
 import json
@@ -168,6 +144,10 @@ def _remember_env(data, execution):
 def _write(execution, duration_ms, error):
     """原子写一条记录；任何失败都只打一行警告，绝不外抛（§9.8 第 1 条）。"""
     try:
+        target = _target(execution)
+        if target is None:  # 没有 run_id 就没有文件名：警告一行、不落文件、不抛
+            _warn("没有 run_id，本轮不写记录")
+            return
         record = _record(execution, duration_ms, error)
         text = _dump(record)
         if _oversize(text):
@@ -177,16 +157,16 @@ def _write(execution, duration_ms, error):
         if _oversize(text):
             _warn(f"记录超过 {RECORD_MAX_BYTES // 1024} KiB，本轮不写")
             return
-        _atomic_write(_target(execution), text + "\n")
+        _atomic_write(target, text + "\n")
     except Exception as exc:  # 磁盘满、编码错、序列化炸……都只是日志故障
         _warn(f"写运行记录失败：{type(exc).__name__}：{exc}")
 
 
 def _target(execution):
-    """``<run_log_dir>/<run_id>.json``；run_id 缺失时才用时间戳兜底，绝不写空名。"""
+    """``<run_log_dir>/<run_id>.json``；没有 run_id 就没有文件名，返回 ``None``。"""
     run_id = getattr(execution, "run_id", None)
     if not isinstance(run_id, str) or not run_id:
-        run_id = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
+        return None
     return _state["dir"] / f"{_UNSAFE.sub('_', run_id)}.json"
 
 
