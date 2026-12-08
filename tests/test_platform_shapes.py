@@ -294,7 +294,13 @@ def _settle(uuid, timeout=90.0):
 # ---------------------------------------------------------------------------
 
 def case_runs_skips_missing_run_id():
-    """记录文件里根本没有 run_id 键：跳过该条、不 500，好记录照回且顺序不乱。"""
+    """记录文件里根本没有 run_id 键：跳过该条、不 500，好记录照回且顺序不乱。
+
+    当前红在 backend 侧（不是断言写错）：a49cd59 的读取器「能 json.loads 就收下」，
+    没有校验 run_id，列表里会出现 ``run_id: null`` 的行（前端行 key 会重复）。
+    flow-master 已把「缺 run_id / started_at 不可解析 → 整条跳过；find() 同样校验、
+    坏文件 404 不是 500」派给 backend，在 flow-scrub 同一支上修；落地前这条保持红。
+    """
     uuid = _submit(_flow("坏行-缺 run_id"))
     _runs_dir(uuid)
     shutil.rmtree(_runs_dir(uuid), ignore_errors=True)
@@ -323,7 +329,11 @@ def case_runs_skips_missing_run_id():
 
 
 def case_runs_skips_bad_started_at():
-    """started_at 不可解析（"昨天下午"）或不是字符串：跳过该条、不 500，排序按剩下的算。"""
+    """started_at 不可解析（"昨天下午"）或不是字符串：跳过该条、不 500，排序按剩下的算。
+
+    当前红在 backend 侧：这两个坏值现在被当成正常记录排进列表（顺序还会错）。
+    期望见 flow-master 的增补口径；与上一条同一处修复，等 flow-scrub 那一支。
+    """
     uuid = _submit(_flow("坏行-坏 started_at"))
     shutil.rmtree(_runs_dir(uuid), ignore_errors=True)
     directory = _runs_dir(uuid)
@@ -476,7 +486,12 @@ def case_old_placeholder_never_appears():
 
 
 def case_error_text_keeps_prefix_context():
-    """错误文案里的路径要带上下文（<workspace>/nope.csv），不是裸相对路径也不许出现盘符。"""
+    """错误文案里的路径要带上下文（<workspace>/nope.csv），不是裸相对路径也不许出现盘符。
+
+    当前红在「占位符统一」那一步（未落地）：老 scrub 会把已知前缀剥掉，只剩 ``nope.csv``。
+    统一后应为 ``<workspace>/nope.csv``（不再剥前缀、也不许出现盘符原文）；
+    这是等 flow-scrub，不是断言写错，落地前保持红。
+    """
     uuid = _submit(_flow("错误文案脱敏图", component="BlowUp"))
     meta = _settle(uuid)
     check(
