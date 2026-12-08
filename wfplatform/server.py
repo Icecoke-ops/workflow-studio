@@ -2,8 +2,10 @@
 
 所有错误统一返回 ``{"ok": false, "error": "..."}``，文案不带宿主机路径。
 同一张图的 run 由 manager 的锁串行排队，HTTP 并发不会绕过它。
-详情接口在现有字段之外多一个 ``run``（方案 A 的进程层状态与资源）：它是唯一带
-``run`` 的接口，取值由 manager 现算，采样不阻塞请求。
+列表与详情都带 ``error`` / ``last_result`` / ``run`` 三个摘要字段（``run`` 是方案 A
+的进程层状态与资源，七个键；运行中的 ``elapsed_ms`` 现算）：列表一轮一个请求就能
+显示「最近一次结果/耗时/运行状态/失败原文」，不必逐张拉详情。两者取自同一份内存
+状态、同一个 :meth:`Manager.run_info`，只有详情接口的组装方式保持原样。
 运行记录与图定义是只读派生数据：运行记录经 ``wfplatform.runs`` 读
 ``<RUNS_DIR>/<uuid>/<run_id>.json``（目录/排序/游标都在那里），
 ``flow`` 直接回磁盘上的 flow.json，都不碰 manager 的状态；两者都在读出口脱敏。
@@ -121,15 +123,35 @@ class PlatformHandler(BaseHTTPRequestHandler):
 
     # -- API -------------------------------------------------------------
     def _list_graphs(self):
-        graphs = [
-            {
-                "uuid": item["uuid"],
-                "name": item["name"],
-                "created_at": item["created_at"],
-                "status": item["status"],
-            }
-            for item in self.server.manager.list()
-        ]
+        """列表：每条七键全带（与详情同样的 ``error`` / ``last_result`` / ``run``）。
+
+        三个摘要字段与详情同源：``error`` / ``last_result`` 来自同一个 ``_Graph``
+        内存状态，``run`` 直接调同一个 :meth:`Manager.run_info`（运行中的
+        ``elapsed_ms`` 由它现算，不缓存旧值）。逐个取只是内存读：不为列表启动或
+        等待任何东西，也不去抢图的 run 锁，所以运行中的图照样立刻返回。
+
+        ``status != "error"`` 时 ``error`` 一律 ``None``（不让上一次的失败原文
+        留在 ready 的图上）；没跑过时 ``last_result`` 是 ``None``，形状让前端不必
+        分支判断。图的个数不变：万一是列表快照之后被删掉的图，按「已经不存在」
+        跳过，而不是回一条半截数据。
+        """
+        graphs = []
+        for item in self.server.manager.list():
+            try:
+                run = self.server.manager.run_info(item["uuid"])
+            except NotFound:  # 快照后被删：当作不存在
+                continue
+            graphs.append(
+                {
+                    "uuid": item["uuid"],
+                    "name": item["name"],
+                    "created_at": item["created_at"],
+                    "status": item["status"],
+                    "error": item.get("error") if item["status"] == "error" else None,
+                    "last_result": item.get("last_result"),
+                    "run": run,
+                }
+            )
         self._json(200, graphs)
 
     def _create_graph(self):
