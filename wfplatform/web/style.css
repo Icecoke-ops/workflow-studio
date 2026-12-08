@@ -183,6 +183,8 @@ code, pre { font-family: var(--font-mono); }
 .notice.info { border-color: var(--color-busy-border); }
 .notice.success { border-color: var(--color-ok-border); color: var(--color-ok-fg); }
 .notice.error { border-color: var(--color-fail-border); color: var(--color-fail-fg); }
+/* 警示（超时/中止）：用超时那组琥珀语义色，和失败的红色分开 */
+.notice.warn { border-color: var(--color-timeout-border); color: var(--color-timeout-fg); }
 
 /* MOCK 数据横幅：一眼看出这批数据不是真的 */
 .mock-banner {
@@ -322,6 +324,11 @@ code, pre { font-family: var(--font-mono); }
   font-size: var(--font-xs);
   font-family: var(--font-mono);
   word-break: break-word;
+}
+/* 超时那一轮的 error 文案是被中止（不是算错）：跟着卡片边线/徽标一起走琥珀 */
+.error-line.is-timeout {
+  border-left-color: var(--color-timeout-border);
+  color: var(--color-timeout-fg);
 }
 
 /* ---- 状态徽章 ------------------------------------------------------ */
@@ -548,6 +555,8 @@ code, pre { font-family: var(--font-mono); }
 .result-head { display: flex; align-items: center; gap: var(--gap-md); }
 .result-head h3 { font-size: var(--font-md); }
 .result-line { margin: var(--gap-xs) 0; color: var(--color-text-2); font-size: var(--font-xs); }
+/* 超时那一轮没有结果（被中止，不是算错）：面板这行跟着走琥珀 */
+.result-line.is-timeout { color: var(--color-timeout-fg); }
 .errors { margin: var(--gap-xs) 0; padding-left: var(--gap-3xl); color: var(--color-fail-fg); font-size: var(--font-xs); }
 .errors:empty { display: none; }
 
