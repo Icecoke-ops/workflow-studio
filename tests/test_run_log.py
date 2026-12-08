@@ -36,6 +36,7 @@ for _entry in (str(ROOT), str(Path(__file__).resolve().parent)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
+from engine import hooks as hooks_mod
 from engine import preview as preview_mod
 from engine.errors import ExecutionError, HookError, ValidationFailed
 from engine.registry import Registry
@@ -895,6 +896,68 @@ def case_hook_never_raises():
         )
 
 
+class _NoRunIdExecution:
+    """没有 run_id 的一轮：serve() 只碰 run_all()，记录要用的字段就这几个。"""
+
+    def __init__(self, run_id):
+        self.run_id = run_id
+        self.status = {}
+        self.results = {}
+        self.errors = {}
+        self.started_at = datetime.now().astimezone()
+        self.label = None
+        self.source = None
+
+    def run_all(self):
+        return None
+
+
+def case_missing_run_id_writes_nothing():
+    """没有 run_id 的一轮：一行 [run_log] 警告、不落文件、不外抛；有 run_id 照写。"""
+    for missing in (None, ""):
+        with tempfile.TemporaryDirectory(prefix="run_log_no_run_id_") as tmp, env_guard():
+            logs = Path(tmp) / "logs"
+            os.environ["run_log_dir"] = str(logs)
+            context = hooks_mod.load(hook_path())
+            check(context.serve is not None, "钩子必须定义 serve(execution)（§9.8）")
+            buffer = io.StringIO()
+            try:
+                with redirect_stderr(buffer):
+                    context.serve(_NoRunIdExecution(missing))
+            except BaseException as exc:
+                check(
+                    False,
+                    f"run_id={missing!r} 时写记录不许外抛（§9.8 硬约束 1），"
+                    f"实际抛了 {type(exc).__name__}：{exc}",
+                )
+            check(
+                _files(logs) == [],
+                f"run_id={missing!r} 没有文件名可用，不该落任何记录，实际 {_files(logs)}",
+            )
+            stderr_text = buffer.getvalue()
+            check(
+                "[run_log]" in stderr_text,
+                f"run_id={missing!r} 必须在 stderr 打一行 [run_log] 警告，"
+                f"实际 {stderr_text!r}",
+            )
+            check(
+                "run_id" in stderr_text,
+                f"警告要说清是因为没有 run_id，实际 {stderr_text!r}",
+            )
+
+    # 正常路径：有 run_id 时必须照写 <run_id>.json，别把正常写路径一起砍掉
+    with tempfile.TemporaryDirectory(prefix="run_log_with_run_id_") as tmp, env_guard():
+        execution, logs, _ = _execute(tmp, [node("n1", "rlg", "Echo", {"tag": "v1"})])
+        check(
+            RUN_ID_RE.fullmatch(execution.run_id or "") is not None,
+            f"真跑的 run_id 应合 §10 格式：{execution.run_id!r}",
+        )
+        check(
+            (logs / f"{execution.run_id}.json").is_file(),
+            f"有 run_id 时照写 <run_id>.json，实际目录里是 {_files(logs)}",
+        )
+
+
 def case_install_requires_run_log_dir():
     """没设 run_log_dir：install 阶段就 HookError，一次运行都没发生。"""
     with tempfile.TemporaryDirectory(prefix="run_log_install_missing_") as tmp, env_guard():
@@ -1120,6 +1183,7 @@ CASES = [
     ("钩子配置键不进 input.env", case_hook_config_keys_excluded),
     ("失败的一轮：记录照写、errors 按节点 id、error 是整轮原因", case_failed_run_recorded),
     ("写记录失败只打警告：运行结果与 run_id 不受影响", case_hook_never_raises),
+    ("没有 run_id：一行警告、不落文件、不外抛", case_missing_run_id_writes_nothing),
     ("install：缺 run_log_dir 启动即报错且不开跑", case_install_requires_run_log_dir),
     ("install：目录建不出来启动即报错且不开跑", case_install_rejects_unwritable_dir),
     ("install：run_log_dir 是普通文件时启动即报错", case_install_rejects_dir_that_is_a_file),
