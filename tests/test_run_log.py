@@ -1,7 +1,7 @@
 """hooks/run_log 官方钩子 + 运行记录格式 v1 的契约测试（docs/CONTRACT.md §9.8、§10）。
 
 只按契约写，不按实现写：实现与契约不一致时留红，并在汇报里点名
-「契约哪一条 / 实现哪一处」。钩子还没交付时用例走 SKIP 并写明在等谁。
+「契约哪一条 / 实现哪一处」。
 
 契约要点（本轮已改口径，别按旧版写）：
 - 环境变量是 ``run_log_dir``，一轮运行 = 一个 ``<run_id>.json`` 文件，原子写，不追加；
@@ -49,7 +49,6 @@ from _harness import (
     expect_raises,
     node,
     run_cases,
-    skip,
     write_plugin,
 )
 
@@ -91,17 +90,7 @@ SECRET_RE = re.compile(
 # ---------------------------------------------------------------------------
 
 def hook_path():
-    """返回 hooks/run_log 路径；没交付就 SKIP（不是通过）。"""
-    if not HOOK.is_dir():
-        skip(
-            "等 hook 属主交付 hooks/run_log/（§9.8）；仓库里还没有这个目录，"
-            "本轮没有一条记录被验证过"
-        )
-    if not (HOOK / "hook.py").is_file() and not (HOOK / "__init__.py").is_file():
-        skip(
-            "等 hook 属主补 hooks/run_log/{hook.py,__init__.py}（§9.1 的钩子入口）；"
-            "目录在但没有可加载的入口"
-        )
+    """返回 hooks/run_log 路径（缺了就在加载时报错，不跳）。"""
     return str(HOOK)
 
 

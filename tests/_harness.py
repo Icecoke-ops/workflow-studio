@@ -245,28 +245,11 @@ def env_guard():
                 os.environ[key] = value
 
 
-class Skipped(Exception):
-    """实现还没到位：用例明确跳过。
-
-    跳过不是通过：SKIP 行必须写清「在等谁、等哪一条契约的实现」，并出现在 run_all 的
-    输出里。用它而不是 `return`，是为了让「没验证过」和「验证通过」在输出里长得不一样。
-    """
-
-
-def skip(reason):
-    raise Skipped(reason)
-
-
 def run_cases(label, cases):
     failed = 0
-    skipped = 0
-    passed = 0
     for name, fn in cases:
         try:
             fn()
-        except Skipped as exc:
-            print(f"SKIP {name}：{exc}")
-            skipped += 1
         except AssertionError as exc:
             print(f"FAIL {name}: {exc}")
             failed += 1
@@ -276,18 +259,10 @@ def run_cases(label, cases):
             failed += 1
         else:
             print(f"ok   {name}")
-            passed += 1
     if failed:
-        tail = f"，{skipped} 个跳过（实现未到位）" if skipped else ""
-        print(f"\n[FAIL] {label}：{failed}/{len(cases)} 个用例失败{tail}")
+        print(f"\n[FAIL] {label}：{failed}/{len(cases)} 个用例失败")
         return 1
-    if skipped:
-        print(
-            f"\nOK  {label}：{passed} 个用例通过，{skipped} 个跳过"
-            "（实现未到位，见上面 SKIP 行；跳过的承诺仍是待验证）"
-        )
-    else:
-        print(f"\nOK  {label}：{len(cases)} 个用例全部通过")
+    print(f"\nOK  {label}：{len(cases)} 个用例全部通过")
     return 0
 
 

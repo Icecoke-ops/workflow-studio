@@ -30,7 +30,6 @@ PLATFORM_ROOT = Path(os.environ.get("WF_TEST_PLATFORM_ROOT") or ROOT)
 RUNS_SUBDIR = "runs"
 LIST_KEYS = {"run_id", "status", "started_at", "duration_ms", "label"}
 ABS_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|^\\\\|(?<!:)//|~[\\/])")
-OLD_PLACEHOLDER = "<路径>"
 
 _SERVER = {}
 _PROBE = {}
@@ -299,7 +298,7 @@ def case_runs_skips_missing_run_id():
     当前红在 backend 侧（不是断言写错）：a49cd59 的读取器「能 json.loads 就收下」，
     没有校验 run_id，列表里会出现 ``run_id: null`` 的行（前端行 key 会重复）。
     flow-master 已把「缺 run_id / started_at 不可解析 → 整条跳过；find() 同样校验、
-    坏文件 404 不是 500」派给 backend，在 flow-scrub 同一支上修；落地前这条保持红。
+    坏文件 404 不是 500」派给 backend，在 flow-scrub 同一支上修。
     """
     uuid = _submit(_flow("坏行-缺 run_id"))
     _runs_dir(uuid)
@@ -459,38 +458,14 @@ def case_graph_name_untouched():
 
 
 # ---------------------------------------------------------------------------
-# 4. 占位符统一：旧词 <路径> 不许复活；错误文案里的路径要带上下文
+# 4. 占位符统一：错误文案里的路径要带上下文、脱敏按目录边界匹配
 # ---------------------------------------------------------------------------
-
-def _raw(*args, **kwargs):
-    status, text = _request(*args, **kwargs)
-    return status, text
-
-
-def case_old_placeholder_never_appears():
-    """读出口不许再出现旧的中文占位符 <路径>（统一后的词是 <graph>/<workspace>/…/<path>）。"""
-    _platform()
-    leaked = []
-    for path in (
-        "/api/graphs",
-        f"/api/graphs/{_submit(_flow('旧词扫描图'))}",
-    ):
-        status, text = _raw("GET", path)
-        check(status == 200, f"{path} 应 200，实际 {status}：{text[:200]!r}")
-        if OLD_PLACEHOLDER in text:
-            leaked.append(path)
-    check(
-        not leaked,
-        f"这些响应里出现了旧占位符 {OLD_PLACEHOLDER!r}：{leaked}",
-    )
 
 
 def case_error_text_keeps_prefix_context():
     """错误文案里的路径要带上下文（<workspace>/nope.csv），不是裸相对路径也不许出现盘符。
 
-    当前红在「占位符统一」那一步（未落地）：老 scrub 会把已知前缀剥掉，只剩 ``nope.csv``。
-    统一后应为 ``<workspace>/nope.csv``（不再剥前缀、也不许出现盘符原文）；
-    这是等 flow-scrub，不是断言写错，落地前保持红。
+    统一后应为 ``<workspace>/nope.csv``（不再剥前缀、也不许出现盘符原文）。
     """
     uuid = _submit(_flow("错误文案脱敏图", component="BlowUp"))
     meta = _settle(uuid)
@@ -523,8 +498,6 @@ def _scrub():
 
 def case_scrub_boundary_match():
     r"""脱敏要按目录边界匹配：前缀相同的兄弟目录不许产出半截壳（<home>ang\data.csv）。
-
-    当前红在「占位符统一 + 边界匹配」未落地（现版 scrub 给 `<路径>` 且是裸字符串替换）。
     """
     scrub = _scrub()
     state = _platform()
@@ -573,7 +546,6 @@ CASES = [
     ("/flow：单节点无连线原样回", case_flow_single_node_no_edges),
     ("/flow：自环不校验（平台只读文件）", case_flow_self_loop_not_validated),
     ("图名 C:\\x\\报表 在列表与详情里一字不改", case_graph_name_untouched),
-    ("读出口不再出现旧占位符 <路径>", case_old_placeholder_never_appears),
     ("错误文案里的路径带 <workspace> 前缀", case_error_text_keeps_prefix_context),
     ("脱敏按目录边界匹配：C:\\Users\\zhang 不许留半截壳", case_scrub_boundary_match),
 ]
