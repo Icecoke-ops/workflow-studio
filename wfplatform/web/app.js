@@ -45,6 +45,108 @@ function runStatusInfo(status) {
   return { label: text || '未知', tone: 'neutral' }
 }
 
+// ---- 进程层运行态（详情响应里的 run 字段） ------------------------------
+// 契约：GET /api/graphs/<uuid> 增加 run{state,started_at,elapsed_ms,pid,cpu_ms,peak_rss_mb}。
+// 后端没上线时详情里没有 run —— 一律按 idle 处理，界面上不许多出任何空壳。
+const RUN_STATES = ['idle', 'running', 'ended', 'failed', 'timeout']
+
+/** 只认有限的非负数：取不到一律 null，绝不补 0、不造估算值。 */
+function numberOrNull(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+/**
+ * 超时上限（秒）：只认正整数；null / 0 / 负数 / 小数 / 字符串一律 null。
+ * 它是机器可读字段，前端只读它，绝不去解析 error 文案里的「1 秒」。
+ */
+function timeoutSecondsOrNull(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null
+}
+
+/**
+ * run 字段归一（纯函数）：缺失 / null / 字符串 / 数组 一律降级。
+ * - 整块不是对象、或 state 不是字符串 -> idle（不显示任何运行态）
+ * - state 是不认识的字符串 -> 原样留着，中性灰徽标照写，不假装成功
+ * - elapsed_ms / pid / cpu_ms / peak_rss_mb 非数字或负数 -> null（不造 0）
+ * - timeout_s 只收正整数，其余（含后端给的 null）一律 null，绝不拼出「undefined 秒」
+ */
+function normalizeRunState(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  const text = typeof source.state === 'string' ? source.state.trim() : ''
+  const state = text || 'idle'
+  return {
+    state,
+    known: RUN_STATES.includes(state),
+    started_at:
+      typeof source.started_at === 'string' && source.started_at ? source.started_at : null,
+    elapsed_ms: numberOrNull(source.elapsed_ms),
+    pid: numberOrNull(source.pid),
+    cpu_ms: numberOrNull(source.cpu_ms),
+    peak_rss_mb: numberOrNull(source.peak_rss_mb),
+    timeout_s: timeoutSecondsOrNull(source.timeout_s),
+  }
+}
+
+/**
+ * 运行态 -> 徽标文案与色档（纯函数）。
+ * timeout 单独走琥珀色：和 failed 的红分开，让「卡住了」和「算错了」一眼分得开。
+ * 认不出的 state 用中性灰并把原值照写出来。
+ */
+function runStateInfo(run) {
+  const state = run && typeof run.state === 'string' ? run.state : 'idle'
+  switch (state) {
+    case 'ended':
+      return { label: '成功', tone: 'ok' }
+    case 'failed':
+      return { label: '失败', tone: 'fail' }
+    case 'timeout':
+      return { label: '执行超时', tone: 'timeout' }
+    case 'running':
+      return { label: '正在跑', tone: 'busy' }
+    case 'idle':
+      return { label: '', tone: 'neutral' }
+    default:
+      return { label: state, tone: 'neutral' }
+  }
+}
+
+/**
+ * 超时 notice 的最终文案（纯函数）：后端定案 timeout 才说超时，秒数只取 run.timeout_s。
+ * 字段缺失 / 坏值就退化成不带括号那句，绝不出现「undefined 秒」「NaN 秒」。
+ */
+function timeoutNoticeText(run) {
+  const seconds = run ? timeoutSecondsOrNull(run.timeout_s) : null
+  return seconds === null ? '执行超时，已中止' : `执行超时，已中止（上限 ${seconds} 秒）`
+}
+
+/** 峰值内存段：取不到就不显示（空串），不补 0。 */
+function formatMemory(mb) {
+  if (typeof mb !== 'number' || !Number.isFinite(mb) || mb < 0) return ''
+  return `${mb < 10 ? mb.toFixed(1) : String(Math.round(mb))} MB`
+}
+
+/**
+ * 显示用的已用时长（纯函数）。
+ * 每次轮询用新的 elapsed_ms 校准，两次轮询之间用本地时钟平滑递增；
+ * 校准值取「后端样本」与「上次样本 + 本地增量」的较大者，所以显示值不会倒退。
+ * 返回毫秒数；样本与本地锚点都不可用时返回 null（不显示时长段）。
+ */
+function smoothElapsed(sample, anchor, now, last) {
+  const base = numberOrNull(sample)
+  const at = anchor ? numberOrNull(anchor.at) : null
+  const anchorBase = anchor ? numberOrNull(anchor.elapsed) : null
+  const delta = at === null ? 0 : Math.max(0, now - at)
+  let value = null
+  if (base !== null) {
+    value = anchorBase === null ? base : Math.max(base, anchorBase + delta)
+  } else if (anchorBase !== null) {
+    value = anchorBase + delta
+  }
+  const previous = numberOrNull(last)
+  if (previous !== null) value = value === null ? previous : Math.max(value, previous)
+  return value
+}
+
 /** ISO 时间戳 -> 本地 `YYYY-MM-DD HH:mm:ss`；空值给破折号，解析不了就原样返回。 */
 function formatTime(value) {
   if (!value) return '—'
@@ -68,6 +170,26 @@ function summarize(text, max = 160) {
   if (text === null || text === undefined) return ''
   const flat = String(text).replace(/\s+/g, ' ').trim()
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
+}
+
+/**
+ * 运行记录「确实为空」（接口 200 + 空数组）时的空态文案：超时 / 进程级失败是钩子来不及写，属必然。
+ * idle / ended / 无 run 不多话，保持原空态。
+ */
+function runsEmptyText(state) {
+  if (state === 'timeout') return '最近一次执行超时，未产出运行记录（见上方执行状态）'
+  if (state === 'failed') return '本次执行未产出运行记录'
+  return '这张图还没有运行记录。执行一次后这里会出现记录。'
+}
+
+/**
+ * 404 的一句人话：后端只说「图不存在」时不重复拼一遍；带了别的原因（例如以后的细节）才接在后面。
+ * notice 与面板的「本次执行」都走这一个函数，别两处各写一遍。
+ */
+function notFoundText(message) {
+  const text = typeof message === 'string' ? message.trim() : ''
+  if (!text || text === '图不存在') return '图不存在或已被删除'
+  return `图不存在或已被删除：${text}`
 }
 
 /** 按执行顺序排列节点；不在 order 里的节点保持原有相对顺序排在最后。 */
@@ -104,12 +226,27 @@ function outputSummary(value, max = 90) {
   return summarize(JSON.stringify(value), max)
 }
 
-/** 下一轮轮询间隔：有初始化中/待初始化的图、或本地有执行在跑，就走 2 秒。 */
-function pollDelay(graphs, runningCount = 0) {
-  if (runningCount > 0) return POLL_FAST_MS
+/**
+ * 下一轮轮询间隔（纯函数）：只有真在动的时候才 2 秒——
+ * 任意图 run.state==='running'、任意图 status==='initializing'、或本页有执行在跑。
+ * pending / ready / error / ended / failed / timeout 且没在跑 -> 10 秒。
+ *
+ * 注意：把 pending 摘出去只是**缓解**（重启后所有图都是 pending，曾导致页面永久 2 秒轮询）；
+ * 「pending 图不自愈」真正的修法在 backend 的 recover()，这里不擅自加自动 reinit。
+ * run 状态既可走 runStates 参数传入，也可挂在 graph.run 上（两种都认）。
+ */
+function pollDelay(graphs, runningCount = 0, runStates = []) {
+  if (typeof runningCount === 'number' && runningCount > 0) return POLL_FAST_MS
+  if (Array.isArray(runStates) && runStates.some((state) => state === 'running')) {
+    return POLL_FAST_MS
+  }
   const active =
     Array.isArray(graphs) &&
-    graphs.some((item) => item.status === 'pending' || item.status === 'initializing')
+    graphs.some((item) => {
+      if (!item || typeof item !== 'object') return false
+      if (item.status === 'initializing') return true
+      return Boolean(item.run && item.run.state === 'running')
+    })
   return active ? POLL_FAST_MS : POLL_IDLE_MS
 }
 
@@ -328,6 +465,10 @@ function flowToGraph(flow) {
 
 // ---- MOCK：运行记录 / 图定义接口未上线时的本地假数据 ---------------------
 // MOCK: 图定义与运行记录；接口上线后删掉或保持默认关闭（?mock-runs=1 / ?mock-flow=1 或 localStorage 同名键）
+
+// ?mock-run=timeout 的合成 run 里 timeout_s 就是这个值（秒）。
+// 要复现「字段缺失」的退化文案：URL 加 ?mock-nos=1，或直接把这里改成 null。
+const MOCK_TIMEOUT_S = 300
 const MOCK_LONG_PREVIEW = (() => {
   const lines = ['DataFrame shape=(200, 5)', 'columns=[date, x, y, pred, resid]']
   for (let index = 0; index < 60; index += 1) {
@@ -525,11 +666,15 @@ function boot() {
   const mock = {
     runs: flagOn('mock-runs'),
     flow: flagOn('mock-flow'),
+    run: mockRunMode(), // '' = 关；否则 idle|running|ended|failed|timeout
+    nos: flagOn('mock-nos'), // true = 合成的 timeout run 故意不带 timeout_s，用来演示退化文案
+    runT0: Date.now(),
   }
 
   const state = {
     graphs: [], // GET /api/graphs 的原始条目（只有 uuid/name/created_at/status）
-    details: new Map(), // uuid -> GET /api/graphs/{uuid}，用来补 error 与 last_result
+    details: new Map(), // uuid -> GET /api/graphs/{uuid}（含归一后的 run），用来补 error 与 last_result
+    runAnchors: new Map(), // uuid -> { elapsed, at }：running 的本地时钟锚点，用于 1 秒平滑递增
     views: new Map(), // uuid -> 卡片视图（DOM 引用 + 渲染缓存），刷新时就地更新不重建
     running: new Set(), // 本页面正在执行的 uuid
     timer: 0,
@@ -542,7 +687,7 @@ function boot() {
     runDetails: new Map(), // `${uuid}|${runId}` -> { status, run, message }
     scroll: new Map(), // uuid -> { panel, preview, runs } 的滚动位置
     expandedText: new Set(), // 展开了全文的端口预览 key
-    lastRun: null, // { uuid, result, seq }：本次页面里最近一次执行结果（平台只存摘要）
+    lastRun: null, // { uuid, seq, result? | failure?{text,tone} }：本页最近一次执行的结果或失败标记
     lastRunSeq: 0,
     noticeTone: '',
     noticeText: '',
@@ -563,14 +708,96 @@ function boot() {
     }
   }
 
+  /**
+   * `?mock-run=running|timeout|failed|ended|idle`，也认 localStorage['wfplatform.mockRun']。
+   * 默认关：认不出的值就当没开，宁可少 mock 不可乱 mock。
+   */
+  function mockRunMode() {
+    let value = ''
+    try {
+      const query = new URLSearchParams(window.location.search).get('mock-run')
+      const stored = window.localStorage.getItem('wfplatform.mockRun')
+      value = query !== null && query !== undefined ? query : stored !== null ? stored : ''
+    } catch {
+      value = ''
+    }
+    const text = String(value || '').trim().toLowerCase()
+    if (text === '1' || text === 'true') return 'running'
+    return RUN_STATES.includes(text) ? text : ''
+  }
+
+  /**
+   * mock 的 run 值：running 的 elapsed_ms 跟真实时间走，两次 2 秒采样能看出在长大；
+   * peak_rss_mb 在 80~90 之间小幅波动（只为演示，真实值一律从接口来）。
+   * timeout 带 timeout_s: MOCK_TIMEOUT_S；加 ?mock-nos=1 则故意不给，验证缺失时退化成不带秒数。
+   */
+  function mockRunPayload() {
+    const elapsed = Date.now() - mock.runT0
+    const started = new Date(mock.runT0).toISOString()
+    switch (mock.run) {
+      case 'running':
+        return {
+          state: 'running',
+          started_at: started,
+          elapsed_ms: 1200 + elapsed,
+          pid: 43210,
+          cpu_ms: 900 + elapsed,
+          peak_rss_mb: Math.round((85 + 5 * Math.sin(elapsed / 1700)) * 10) / 10,
+          timeout_s: null,
+        }
+      case 'timeout':
+        return {
+          state: 'timeout',
+          started_at: started,
+          elapsed_ms: 300000,
+          pid: 43211,
+          cpu_ms: 121340,
+          peak_rss_mb: 512.4,
+          timeout_s: mock.nos ? null : MOCK_TIMEOUT_S,
+        }
+      case 'failed':
+        return {
+          state: 'failed',
+          started_at: started,
+          elapsed_ms: 312.4,
+          pid: 43212,
+          cpu_ms: 240.5,
+          peak_rss_mb: 96.3,
+          timeout_s: null,
+        }
+      case 'ended':
+        return {
+          state: 'ended',
+          started_at: started,
+          elapsed_ms: 8421.7,
+          pid: 43213,
+          cpu_ms: 5120.2,
+          peak_rss_mb: 88.2,
+          timeout_s: null,
+        }
+      default:
+        return {
+          state: 'idle',
+          started_at: null,
+          elapsed_ms: null,
+          pid: null,
+          cpu_ms: null,
+          peak_rss_mb: null,
+          timeout_s: null,
+        }
+    }
+  }
+
   function renderMockBanner() {
     const parts = []
     if (mock.runs) parts.push('运行记录')
     if (mock.flow) parts.push('图定义')
+    if (mock.run) parts.push(`运行状态（${mock.run}）`)
     const box = $('mock-banner')
     box.hidden = parts.length === 0
     box.textContent = parts.length
-      ? `MOCK 数据：${parts.join(' / ')}来自页面内置假数据，不是真实运行结果。开关：?mock-runs=1 / ?mock-flow=1`
+      ? `MOCK 数据：${parts.join(' / ')}来自页面内置假数据，不是真实运行结果。` +
+        '开关：?mock-runs=1 / ?mock-flow=1 / ?mock-run=running|timeout|failed|ended|idle'
       : ''
   }
 
@@ -610,7 +837,12 @@ function boot() {
     const result = await request(path, options)
     if (!result.ok) {
       const reason = (result.payload && result.payload.error) || `HTTP ${result.status}`
-      throw new Error(result.error || reason)
+      const error = new Error(result.error || reason)
+      // 只给调用方判断用：HTTP 状态 + 响应体里的机器可读分类码（例如 run_timeout）。
+      // 文案不变，也绝不去解析 error 文本。
+      error.status = result.status
+      error.code = result.payload && typeof result.payload.code === 'string' ? result.payload.code : ''
+      throw error
     }
     return result.payload
   }
@@ -691,10 +923,20 @@ function boot() {
   }
 
   // -- 取数 --------------------------------------------------------------
+  /** 本轮真实的轮询间隔：run.state 从详情里取，pollDelay 本身保持纯函数。 */
+  function pollNow() {
+    const runStates = []
+    for (const detail of state.details.values()) {
+      const run = detail && detail.run
+      if (run && typeof run.state === 'string') runStates.push(run.state)
+    }
+    return pollDelay(state.graphs, state.running.size, runStates)
+  }
+
   function schedule() {
     window.clearTimeout(state.timer)
     // 页面在后台时不发请求，也不必每 2 秒醒一次
-    const delay = document.hidden ? POLL_IDLE_MS : pollDelay(state.graphs, state.running.size)
+    const delay = document.hidden ? POLL_IDLE_MS : pollNow()
     state.timer = window.setTimeout(async () => {
       if (document.hidden) {
         schedule()
@@ -725,22 +967,78 @@ function boot() {
   }
 
   /**
-   * 列表接口不含 error 与 last_result，逐张补详情；暂时取不到就留上一份，别让卡片闪空。
+   * 列表接口不含 error / last_result / run，逐张补详情；暂时取不到就留上一份，别让卡片闪空。
    * 注意：详情接口不带图定义（图定义走 /flow，只在展开时拉一次）。
+   * run 在这里归一（缺失/形状不对 -> idle）；mock-run 则在**真实响应上打补丁**，
+   * 这样轮询仍然真的在打接口，2 秒/10 秒的收敛能量出来。
    */
   async function loadDetails() {
     const next = new Map()
     await Promise.all(
       state.graphs.map(async (graph) => {
         try {
-          next.set(graph.uuid, await api(`/api/graphs/${graph.uuid}`))
+          const body = await api(`/api/graphs/${graph.uuid}`)
+          const detail = body && typeof body === 'object' && !Array.isArray(body) ? { ...body } : {}
+          detail.run = normalizeRunState(mock.run ? mockRunPayload() : detail.run)
+          next.set(graph.uuid, detail)
         } catch {
           const previous = state.details.get(graph.uuid)
-          if (previous) next.set(graph.uuid, previous)
+          if (mock.run) {
+            // 详情拿不到（接口还没上线）时才退回合成 payload，好让 mock 仍能演示
+            const base = previous ? { ...previous } : { uuid: graph.uuid }
+            base.run = normalizeRunState(mockRunPayload())
+            next.set(graph.uuid, base)
+          } else if (previous) {
+            next.set(graph.uuid, previous)
+          }
         }
       }),
     )
     state.details = next
+    syncRunAnchors()
+  }
+
+  /**
+   * 每次轮询用新的 elapsed_ms 重新校准本地锚点（允许向前补，不允许倒退），
+   * 两次轮询之间靠 1 秒跳一次的 setInterval 平滑递增。
+   */
+  function syncRunAnchors() {
+    const now = Date.now()
+    for (const [uuid, detail] of state.details) {
+      const run = detail && detail.run
+      if (!run || run.state !== 'running') {
+        state.runAnchors.delete(uuid)
+        continue
+      }
+      const previous = state.runAnchors.get(uuid) || null
+      const value = smoothElapsed(run.elapsed_ms, previous, now, previous ? previous.elapsed : null)
+      state.runAnchors.set(uuid, { elapsed: value, at: now })
+    }
+  }
+
+  /** running 的当前显示时长：锚点 + 本地时钟增量，不倒退。 */
+  function liveElapsed(uuid, run) {
+    const anchor = state.runAnchors.get(uuid) || null
+    if (anchor && anchor.elapsed !== null && anchor.elapsed !== undefined) {
+      return smoothElapsed(anchor.elapsed, anchor, Date.now(), anchor.elapsed)
+    }
+    return numberOrNull(run && run.elapsed_ms)
+  }
+
+  /** 1 秒一跳：只改运行中那一格的数字，不重建 DOM（面板/滚动不受影响）。 */
+  function tickRuns() {
+    if (document.hidden) return
+    for (const view of state.views.values()) {
+      if (!view.metaLive || view.metaLive.hidden) continue
+      const detail = state.details.get(view.uuid)
+      const run = detail && detail.run
+      if (!run || run.state !== 'running') continue
+      const elapsed = liveElapsed(view.uuid, run)
+      const text = elapsed === null ? '' : formatDuration(elapsed)
+      const next = text ? `· ${text}` : ''
+      if (view.runLiveElapsed.textContent !== next) view.runLiveElapsed.textContent = next
+      view.runLiveElapsed.hidden = !next
+    }
   }
 
   // -- 渲染 --------------------------------------------------------------
@@ -776,12 +1074,19 @@ function boot() {
     const total = state.graphs.length
     const ready = state.graphs.filter((graph) => graph.status === 'ready').length
     const errors = state.graphs.filter((graph) => graph.status === 'error').length
-    const busy = state.graphs.filter(
-      (graph) => graph.status === 'pending' || graph.status === 'initializing',
-    ).length
+    // 待初始化与初始化中分开：卡片徽标本来就是两个词，stats 不能混着写
+    const pending = state.graphs.filter((graph) => graph.status === 'pending').length
+    const initializing = state.graphs.filter((graph) => graph.status === 'initializing').length
+    // 运行中：后端 run.state 与本页正在执行取并集（同一张图只算一次）
+    const running = new Set(state.running)
+    for (const graph of state.graphs) {
+      const detail = state.details.get(graph.uuid)
+      if (detail && detail.run && detail.run.state === 'running') running.add(graph.uuid)
+    }
     const parts = [`共 ${total} 张`, `就绪 ${ready}`, `错误 ${errors}`]
-    if (busy) parts.push(`初始化中 ${busy}`)
-    if (state.running.size) parts.push(`执行中 ${state.running.size}`)
+    if (pending) parts.push(`待初始化 ${pending}`)
+    if (initializing) parts.push(`初始化中 ${initializing}`)
+    if (running.size) parts.push(`运行中 ${running.size}`)
     $('stats').textContent = parts.join(' · ')
   }
 
@@ -799,6 +1104,14 @@ function boot() {
       uuidCode: q('.card-uuid'),
       copyBtn: q('.card-copy'),
       created: q('.meta-created'),
+      metaIdle: q('.meta-last-idle'),
+      metaLive: q('.meta-run-live'),
+      metaFinal: q('.meta-run-final'),
+      runLiveLabel: q('.run-live-label'),
+      runLiveElapsed: q('.run-live-elapsed'),
+      runLiveMem: q('.run-live-mem'),
+      runBadge: q('.run-badge'),
+      runFinalElapsed: q('.run-final-elapsed'),
       duration: q('.meta-duration'),
       error: q('.card-error'),
       runBtn: q('.card-run'),
@@ -857,7 +1170,9 @@ function boot() {
 
   function updateCard(view, graph) {
     const detail = state.details.get(graph.uuid) || {}
-    const running = state.running.has(graph.uuid)
+    const run = detail.run || normalizeRunState(null)
+    const localRunning = state.running.has(graph.uuid)
+    const running = localRunning || run.state === 'running'
     const info = running ? { label: '执行中', tone: 'busy' } : statusInfo(graph.status)
 
     view.name.textContent = graph.name || '(未命名)'
@@ -867,15 +1182,28 @@ function boot() {
     view.created.textContent = `创建 ${formatTime(graph.created_at)}`
     const last = detail.last_result
     view.duration.textContent = last ? formatDuration(last.duration_ms) : '—'
+    renderRunCell(view, graph.uuid, detail)
 
     const error = typeof detail.error === 'string' ? detail.error : ''
     view.error.hidden = !error
     view.error.textContent = summarize(error)
-    view.el.classList.toggle('is-error', graph.status === 'error')
+    // 只着色徽标/1px 边线；超时用琥珀而不是失败的红
+    const timedOut = run.state === 'timeout'
+    view.el.classList.toggle('is-error', graph.status === 'error' && !timedOut)
+    view.el.classList.toggle('is-timeout', timedOut)
+    // 超时那轮的 error 文案是「执行超时（1 秒）」：被中止不是算错，文字也跟着走警示色
+    view.error.classList.toggle('is-timeout', timedOut)
 
+    // 运行中禁用（后台本来就按图串行，这是防误操作）；禁用必须说清原因
+    const busyTitle = localRunning
+      ? '正在执行中（本页发起），结束后可用'
+      : '正在执行中（另一个客户端发起），结束后可用'
     view.runBtn.disabled = running
     view.removeBtn.disabled = running
     view.reinitBtn.hidden = !(graph.status === 'error' && !running)
+    view.runBtn.title = running ? busyTitle : '执行这张图'
+    view.removeBtn.title = running ? busyTitle : '删除这张图'
+    view.reinitBtn.title = running ? busyTitle : '重新初始化这张图'
 
     // 面板里的同一份信息（只留状态与创建时间：卡片管操作，面板管信息）
     view.panelBadge.className = `badge panel-badge badge-tone-${info.tone}`
@@ -883,9 +1211,58 @@ function boot() {
     view.panelCreated.textContent = `创建 ${formatTime(graph.created_at || detail.created_at)}`
     view.panelError.hidden = !error
     view.panelError.textContent = error
+    // 超时是「被中止」不是「算错」：面板这条错误行跟卡片一样走琥珀
+    view.panelError.classList.toggle('is-timeout', timedOut)
+    // 运行记录为空时的空态文案跟运行态走；只改这一行文字，不重建列表（展开与滚动不受影响）
+    const runsEmptyNote = view.runs.querySelector('.runs-empty-note')
+    if (runsEmptyNote) runsEmptyNote.textContent = runsEmptyText(run.state)
 
     renderPanelResult(view, detail)
     syncExpanded(view)
+  }
+
+  /**
+   * 「最近执行」这一格（不新增行）：
+   * - idle：与原本一模一样（最近执行 + last_result 摘要），不显示任何运行态
+   * - running：正在跑 · 2.1 s · 84 MB（内存取不到就不显示那一段）
+   * - ended/failed/timeout/未知：徽标 + 总耗时，只着色徽标与 1px 边线
+   */
+  function renderRunCell(view, uuid, detail) {
+    const run = (detail && detail.run) || normalizeRunState(null)
+    const badgeMode = run.state !== 'idle' && run.state !== 'running'
+    view.metaIdle.hidden = run.state !== 'idle'
+    view.metaLive.hidden = run.state !== 'running'
+    view.metaFinal.hidden = !badgeMode
+
+    if (run.state === 'running') {
+      view.runLiveLabel.textContent = '正在跑'
+      const elapsed = liveElapsed(uuid, run)
+      const elapsedText = elapsed === null ? '' : formatDuration(elapsed)
+      view.runLiveElapsed.textContent = elapsedText ? `· ${elapsedText}` : ''
+      view.runLiveElapsed.hidden = !elapsedText
+      const memory = formatMemory(run.peak_rss_mb)
+      view.runLiveMem.textContent = memory ? `· ${memory}` : ''
+      view.runLiveMem.hidden = !memory
+      return
+    }
+    // 不在跑就把运行中那格清干净：隐藏元素里的旧文字不该留着误导探测
+    view.runLiveLabel.textContent = ''
+    view.runLiveElapsed.textContent = ''
+    view.runLiveMem.textContent = ''
+    if (!badgeMode) {
+      view.runBadge.textContent = ''
+      view.runFinalElapsed.textContent = ''
+      return
+    }
+
+    const info = runStateInfo(run)
+    view.runBadge.className = `badge run-badge badge-tone-${info.tone}`
+    view.runBadge.textContent = info.label
+    // elapsed_ms 不可用时不显示时长段；有 last_result 时长则沿用它（同一口径的总耗时）
+    const last = detail && detail.last_result
+    const total = run.elapsed_ms !== null ? run.elapsed_ms : numberOrNull(last && last.duration_ms)
+    view.runFinalElapsed.textContent = total === null ? '' : formatDuration(total)
+    view.runFinalElapsed.hidden = total === null
   }
 
   /** 同时只展开一张：把展开状态同步到所有卡片（不动 DOM 结构，靠 CSS 过渡）。 */
@@ -934,6 +1311,7 @@ function boot() {
   function forgetGraph(uuid) {
     state.flows.delete(uuid)
     state.runs.delete(uuid)
+    state.runAnchors.delete(uuid)
     state.openRuns.delete(uuid)
     state.scroll.delete(uuid)
     for (const key of [...state.runDetails.keys()]) {
@@ -1092,7 +1470,7 @@ function boot() {
   async function loadRuns(uuid, options = {}) {
     const reset = options.reset === true
     const before = typeof options.before === 'string' ? options.before : ''
-    const record = state.runs.get(uuid) || { status: 'idle', items: [], message: '', hasMore: false }
+    const record = state.runs.get(uuid) || { status: 'idle', items: [], message: '', hasMore: false, gone: false }
     if (record.status === 'loading') return
     state.runs.set(uuid, { ...record, status: 'loading', message: '' })
     renderPanelRuns(uuid)
@@ -1110,6 +1488,8 @@ function boot() {
         status: 'unavailable',
         items: reset ? [] : record.items,
         message: page.message,
+        // 图已被删（404 / 图不存在）是「没有这条图」，不是「接口不可用」也不是读取失败
+        gone: page.gone === true,
         hasMore: false,
       })
     } else {
@@ -1129,15 +1509,24 @@ function boot() {
       ? `?limit=${RUNS_PAGE}&before=${encodeURIComponent(before)}`
       : `?limit=${RUNS_PAGE}`
     const result = await request(`/api/graphs/${uuid}/runs${query}`)
-    if (!result.ok) return { ok: false, message: explainFailure(result) }
+    if (!result.ok) {
+      const message = explainFailure(result)
+      return { ok: false, message, gone: isGoneRuns(result.status, message) }
+    }
     const body = result.payload
     if (body && typeof body === 'object' && !Array.isArray(body) && body.ok === false) {
-      return { ok: false, message: String(body.error || '接口返回 ok:false') }
+      const message = String(body.error || '接口返回 ok:false')
+      return { ok: false, message, gone: isGoneRuns(result.status, message) }
     }
     // 成功体是裸数组；顺带容忍 {runs:[...]} 信封，避免接口先按老形状上线
     const list = Array.isArray(body) ? body : body && Array.isArray(body.runs) ? body.runs : null
-    if (!list) return { ok: false, message: '接口返回的不是运行记录数组' }
+    if (!list) return { ok: false, message: '接口返回的不是运行记录数组', gone: false }
     return { ok: true, items: list.map(normalizeRunSummary) }
+  }
+
+  /** 运行记录读不到是因为「图没了」：404，或后端明确说图不存在。 */
+  function isGoneRuns(status, message) {
+    return status === 404 || String(message || '').includes('图不存在')
   }
 
   function mockRunsPage(before) {
@@ -1157,7 +1546,7 @@ function boot() {
   function renderPanelRuns(uuid) {
     const view = state.views.get(uuid)
     if (!view) return
-    const record = state.runs.get(uuid) || { status: 'idle', items: [], message: '', hasMore: false }
+    const record = state.runs.get(uuid) || { status: 'idle', items: [], message: '', hasMore: false, gone: false }
     view.runNodes.clear()
     view.runs.replaceChildren()
     view.runsHint.textContent = ''
@@ -1169,22 +1558,26 @@ function boot() {
 
     if (record.status === 'unavailable') {
       const box = el('div', 'runs-empty')
-      box.append(el('p', 'runs-empty-title', '运行记录接口还没上线'))
-      box.append(
-        el(
-          'p',
-          'hint',
-          `这里要读 GET /api/graphs/<uuid>/runs，平台还没提供（${record.message || 'HTTP 404'}）。` +
-            '接口上线后展开这张图就会自动出现记录。',
-        ),
-      )
+      if (record.gone) {
+        // 接口在、图没了：说图没了，别说接口没上线
+        box.append(el('p', 'runs-empty-title', '图不存在或已被删除'))
+        box.append(el('p', 'hint', '这张图已经被删掉了。'))
+        view.runs.append(box)
+        return
+      }
+      box.append(el('p', 'runs-empty-title', '读取运行记录失败'))
+      box.append(el('p', 'hint', record.message || '读取 GET /api/graphs/<uuid>/runs 失败。'))
       box.append(button('重试', () => loadRuns(uuid, { reset: true })))
       view.runs.append(box)
       return
     }
 
     if (!record.items.length) {
-      view.runs.append(el('p', 'empty small', '这张图还没有运行记录。执行一次后这里会出现记录。'))
+      // 走到这里就是接口 200 + 空数组（读失败 / 404 在上面两支已经处理）：
+      // 超时 / 进程级失败是钩子来不及写记录，属必然，不是记录功能坏了；其余不提。
+      const detail = state.details.get(uuid)
+      const runState = detail && detail.run && typeof detail.run.state === 'string' ? detail.run.state : 'idle'
+      view.runs.append(el('p', 'empty small runs-empty-note', runsEmptyText(runState)))
       if (record.status === 'loading') view.runsHint.textContent = '刷新中…'
       return
     }
@@ -1481,21 +1874,27 @@ function boot() {
   // -- 本页执行结果（原详情里的那套，搬进面板） --------------------------
   function renderPanelResult(view, detail) {
     const uuid = view.uuid
-    const live = state.lastRun && state.lastRun.uuid === uuid ? state.lastRun.result : null
+    const entry = state.lastRun && state.lastRun.uuid === uuid ? state.lastRun : null
+    const live = entry && entry.result ? entry.result : null
+    // 本次执行在 POST 阶段就黄了（超时被中止 / 图不存在 / 后端拒绝）：没有结构化结果
+    const failure = !live && entry && entry.failure ? entry.failure : null
     const last = detail.last_result || null
+    const run = (detail && detail.run) || normalizeRunState(null)
     const box = view.result
     const idle = view.resultIdle
 
     // 轮询每 2 秒都会走一遍这里：内容没变就别重建 DOM（会打断 <details> 与滚动）
     const key = live
-      ? `live:${state.lastRun.seq}`
-      : last
-        ? `last:${last.run_id || ''}:${String(last.ok)}:${String(last.truncated)}`
-        : 'none'
+      ? `live:${entry.seq}`
+      : failure
+        ? `failure:${entry.seq}`
+        : last
+          ? `last:${last.run_id || ''}:${String(last.ok)}:${String(last.truncated)}:${run.state}`
+          : 'none'
     if (view.resultKey === key) return
     view.resultKey = key
 
-    if (!live && !last) {
+    if (!live && !failure && !last) {
       box.hidden = true
       idle.hidden = false
       return
@@ -1505,6 +1904,17 @@ function boot() {
 
     view.resultErrors.replaceChildren()
     view.resultNodes.replaceChildren()
+    view.resultLine.classList.remove('is-timeout')
+
+    if (failure) {
+      // 不给节点结果，也不回落到上一次成功：这句只描述本次
+      view.resultLine.textContent = failure.text
+      view.resultLine.classList.toggle('is-timeout', failure.tone === 'timeout')
+      view.resultTruncated.hidden = true
+      view.resultRawTitle.textContent = '本次执行结果 JSON'
+      setRawJson(view, { ok: false, error: failure.text })
+      return
+    }
 
     if (live) {
       const flow = live.flow || {}
@@ -1526,9 +1936,24 @@ function boot() {
       return
     }
 
-    view.resultLine.textContent =
-      `最近一次：${last.ok ? '成功' : '失败'} · 用时 ${formatDuration(last.duration_ms)}` +
-      ` · run_id ${last.run_id ?? '—'}（平台只保存摘要；完整节点结果要在本页执行一次）`
+    // 超时那轮平台连摘要都没落（last_result 是 ok:false + 两个 null）：
+    // 只说超时，不写「失败」，也不拿 — 去填 run_id / 用时
+    if (run.state === 'timeout') {
+      view.resultLine.textContent = '最近一次：执行超时，未产出结果'
+      view.resultLine.classList.add('is-timeout')
+      view.resultTruncated.hidden = true
+      view.resultRawTitle.textContent = '最近执行摘要 JSON'
+      setRawJson(view, last)
+      return
+    }
+
+    // 只把有值的字段拼进那一行：null 不显示成「用时 — · run_id —」
+    const parts = [`最近一次：${last.ok ? '成功' : '失败'}`]
+    const seconds = numberOrNull(last.duration_ms)
+    if (seconds !== null) parts.push(`用时 ${formatDuration(seconds)}`)
+    if (typeof last.run_id === 'string' && last.run_id) parts.push(`run_id ${last.run_id}`)
+    const detailHint = parts.length > 1 ? '（平台只保存摘要；完整节点结果要在本页执行一次）' : ''
+    view.resultLine.textContent = `${parts.join(' · ')}${detailHint}`
     view.resultTruncated.hidden = true
     view.resultRawTitle.textContent = '最近执行摘要 JSON'
     setRawJson(view, last)
@@ -1573,12 +1998,62 @@ function boot() {
   }
 
   // -- 操作 --------------------------------------------------------------
+  // 中止后的定案节奏：立即读一次详情，仍未定案再等 400ms，共 3 次（总等待 ≤ 800ms）。
+  // 只读 run.timeout_s 这类机器可读字段，绝不解析 error 文案。
+  const ABORT_PROBE_DELAYS = [0, 400, 400]
+  const ABORT_PENDING_TEXT = '执行被中止，正在确认原因…'
+
+  /** 读一张图的运行态（已归一）；读不到 / 形状不对返回 null。mock-run 与 loadDetails 同口径。 */
+  async function probeRunState(uuid) {
+    if (mock.run) return normalizeRunState(mockRunPayload())
+    try {
+      const body = await api(`/api/graphs/${uuid}`)
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return null
+      return normalizeRunState(body.run)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * POST /run 被 409 + code=run_timeout 拒了之后定案「到底是不是超时」：
+   * 1) 先给中性 notice（绝不停在这句上）；
+   * 2) 立即读详情；run.state 已定案就收工，否则等 400ms 再读，共 3 次；
+   * 3) timeout -> 警示色「执行超时，已中止（上限 N 秒）」；failed / idle / ended -> 红「执行失败：…」；
+   *    3 次都定不下来（仍 running 或读不到详情）-> 警示色且不带秒数。
+   * 返回定案结果：'timeout' | 'failed' | 'unknown'，供面板写「本次执行…」。
+   */
+  async function resolveAbortNotice(uuid, message) {
+    notify('info', ABORT_PENDING_TEXT)
+    for (const delay of ABORT_PROBE_DELAYS) {
+      if (delay > 0) await new Promise((resolve) => window.setTimeout(resolve, delay))
+      const run = await probeRunState(uuid)
+      if (!run) continue
+      if (run.state === 'timeout') {
+        notify('warn', timeoutNoticeText(run))
+        return 'timeout'
+      }
+      if (run.state === 'failed' || run.state === 'idle' || run.state === 'ended') {
+        notify('error', `执行失败：${message}`)
+        return 'failed'
+      }
+      // 仍是 running（或认不出的 state）：还没定案，继续等下一轮
+    }
+    notify('warn', timeoutNoticeText(null))
+    return 'unknown'
+  }
+
   async function runGraph(uuid) {
     if (state.running.has(uuid)) return
     state.running.add(uuid)
     render()
     notify('info', `正在执行：${uuid}`)
     schedule()
+    const markFailure = (text, tone) => {
+      // 本次执行没结果：绝不能留着上一次的成功冒充「本次」
+      state.lastRunSeq += 1
+      state.lastRun = { uuid, failure: { text, tone }, seq: state.lastRunSeq }
+    }
     try {
       const result = await api(`/api/graphs/${uuid}/run`, { method: 'POST', timeout: 0 })
       state.lastRunSeq += 1
@@ -1589,7 +2064,22 @@ function boot() {
         notify('error', `执行失败：${summarize((result.errors || [])[0] || '未知错误', 200)}`)
       }
     } catch (err) {
-      notify('error', `执行失败：${err.message}`)
+      // 超时只认机器可读分类码：409 + code=run_timeout 才进中性→定案流程。
+      // 409 是 ManagerError 一整族（未就绪 / 初始化中 / 初始化超时 / 图错误态 / 执行超时），
+      // 没有 code 的 409 与其它非 2xx 一样立即报失败：不探测、不等待。
+      const message = err && err.message ? err.message : '未知错误'
+      if (err && err.status === 404) {
+        const text = notFoundText(message)
+        notify('error', text)
+        markFailure(text, 'error')
+      } else if (err && err.status === 409 && err.code === 'run_timeout') {
+        const verdict = await resolveAbortNotice(uuid, message)
+        if (verdict === 'failed') markFailure(`本次执行失败：${message}`, 'error')
+        else markFailure('本次执行超时，已中止', 'timeout')
+      } else {
+        notify('error', `执行失败：${message}`)
+        markFailure(`本次执行失败：${message}`, 'error')
+      }
     } finally {
       state.running.delete(uuid)
       render()
@@ -1677,9 +2167,15 @@ function boot() {
     `${window.location.origin}/api/graphs`
 
   renderMockBanner()
-  if (mock.runs || mock.flow) {
-    console.info('[wfplatform] MOCK 模式：', { 'mock-runs': mock.runs, 'mock-flow': mock.flow })
+  if (mock.runs || mock.flow || mock.run) {
+    console.info('[wfplatform] MOCK 模式：', {
+      'mock-runs': mock.runs,
+      'mock-flow': mock.flow,
+      'mock-run': mock.run || false,
+    })
   }
+  // 1 秒一跳：running 的数字在两次轮询之间也要动，不能卡住
+  window.setInterval(tickRuns, 1000)
   refresh()
 }
 

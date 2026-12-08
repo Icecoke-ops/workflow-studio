@@ -55,7 +55,20 @@
 
     <p class="card-meta">
       <span class="meta-created"></span>
-      <span class="meta-last">最近执行 <b class="meta-duration">—</b></span>
+      <!-- 「最近执行」这一格：idle 时与原本一模一样；running / 结束态只换这一格的内容，不新增行 -->
+      <span class="meta-last">
+        <span class="meta-last-idle">最近执行 <b class="meta-duration">—</b></span>
+        <span class="meta-run-live" hidden>
+          <span class="run-dot" aria-hidden="true"></span>
+          <span class="run-live-label"></span>
+          <span class="run-live-elapsed"></span>
+          <span class="run-live-mem"></span>
+        </span>
+        <span class="meta-run-final" hidden>
+          <span class="badge run-badge"></span>
+          <span class="run-final-elapsed"></span>
+        </span>
+      </span>
     </p>
 
     <p class="error-line card-error" hidden></p>

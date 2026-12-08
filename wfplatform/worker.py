@@ -50,6 +50,14 @@ class WorkerError(Exception):
     """子进程启动、协议、超时或退出异常。"""
 
 
+class RunTimeout(WorkerError):
+    """单次执行超过 ``config.RUN_TIMEOUT``，被父进程收掉。
+
+    单独一个类型是为了让 manager 把「卡住了」和「算错了」分成两个运行状态
+    （``timeout`` vs ``failed``）；图本身仍按现有行为置 error。
+    """
+
+
 class _InitError(Exception):
     """init 阶段失败，文案已经可以回给调用方。"""
 
@@ -90,7 +98,15 @@ class _ExtendedLimit(ctypes.Structure):
     ]
 
 
+_KERNEL32 = None
+_PSAPI = None
+
+
 def _kernel32():
+    """取 kernel32 并固定签名；不设 restype 的话 64 位句柄会被截断。"""
+    global _KERNEL32
+    if _KERNEL32 is not None:
+        return _KERNEL32
     api = ctypes.WinDLL("kernel32", use_last_error=True)
     api.CreateJobObjectW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p)
     api.CreateJobObjectW.restype = ctypes.c_void_p
@@ -107,6 +123,15 @@ def _kernel32():
     api.OpenProcess.restype = ctypes.c_void_p
     api.CloseHandle.argtypes = (ctypes.c_void_p,)
     api.CloseHandle.restype = ctypes.c_int
+    api.GetProcessTimes.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    )
+    api.GetProcessTimes.restype = ctypes.c_int
+    _KERNEL32 = api
     return api
 
 
@@ -151,6 +176,91 @@ def _close_job(job):
             _kernel32().CloseHandle(job)
         except OSError:
             pass
+
+
+# ---- 子进程用量：CPU 与峰值内存 ----------------------------------------
+# 只在父进程侧采样子进程句柄（studio/_child.py 有同款实现，但平台不 import studio）。
+
+_PROCESS_QUERY_INFORMATION = 0x0400
+_PROCESS_VM_READ = 0x0010
+_SAMPLE_INTERVAL = 0.2  # 秒；运行期的采样间隔（内部常数，不是可调项）
+
+
+class _MemoryCounters(ctypes.Structure):
+    """``PROCESS_MEMORY_COUNTERS``：只读峰值工作集，其余字段只为对齐布局。"""
+
+    _fields_ = [
+        ("cb", ctypes.c_uint32),
+        ("PageFaultCount", ctypes.c_uint32),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
+
+
+def _psapi():
+    global _PSAPI
+    if _PSAPI is None:
+        api = ctypes.WinDLL("psapi", use_last_error=True)
+        api.GetProcessMemoryInfo.argtypes = (
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+        )
+        api.GetProcessMemoryInfo.restype = ctypes.c_int
+        _PSAPI = api
+    return _PSAPI
+
+
+def process_resources(pid):
+    """按 pid 采样子进程用量：``{"cpu_ms": int|None, "peak_rss_mb": float|None}``。
+
+    非 Windows、pid 不存在（已退出 / 被回收）、拿不到句柄、权限不足、系统调用
+    失败，一律给 ``None``——宁可「取不到」，也不造 0 或估算值。只读进程句柄，
+    不向子进程发任何东西，因此不会阻塞请求。"""
+    blank = {"cpu_ms": None, "peak_rss_mb": None}
+    if os.name != "nt" or not pid:
+        return blank
+    handle = None
+    try:
+        api = _kernel32()
+        handle = api.OpenProcess(
+            _PROCESS_QUERY_INFORMATION | _PROCESS_VM_READ, 0, int(pid)
+        )
+        if not handle:
+            return blank
+        created, exited, kernel, user = (ctypes.c_uint64() for _ in range(4))
+        if not api.GetProcessTimes(
+            handle,
+            ctypes.byref(created),
+            ctypes.byref(exited),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
+        ):
+            return blank
+        counters = _MemoryCounters()
+        counters.cb = ctypes.sizeof(counters)
+        if not _psapi().GetProcessMemoryInfo(
+            handle, ctypes.byref(counters), counters.cb
+        ):
+            return blank
+        return {
+            "cpu_ms": (kernel.value + user.value) // 10000,  # FILETIME 是 100ns
+            "peak_rss_mb": round(counters.PeakWorkingSetSize / (1024 * 1024), 1),
+        }
+    except OSError:
+        return blank
+    finally:
+        if handle:
+            try:
+                _kernel32().CloseHandle(handle)
+            except OSError:
+                pass
 
 
 def scrub(text, base_dir, workspace_dir=None):
@@ -417,11 +527,37 @@ class Worker:
         self._next_id = 0
         self._job = None
         self._stop_lock = threading.Lock()
+        # 运行期用量：采样线程按采样间隔采，只记取到的值（None 不覆盖上一次）
+        self._resources = {"cpu_ms": None, "peak_rss_mb": None}
+        self._sample_lock = threading.Lock()
+        self._sample_stop = threading.Event()
+        self._sampling = False
 
     @property
     def alive(self):
         """子进程是否还在运行（初始化成功与意外退出都靠它判定）。"""
         return self._process is not None and self._process.poll() is None
+
+    @property
+    def pid(self):
+        """子进程 pid；还没拉起就是 ``None``。"""
+        return None if self._process is None else self._process.pid
+
+    def begin_run(self):
+        """一轮开始前收拾用量：清上一轮的值并立刻采一次。
+
+        manager 在把 ``run.state`` 置成 running **之前**调，接口就不会看到
+        「running 但 cpu_ms / peak_rss_mb 还没采到」的中间态。
+        """
+        self._start_sampling()
+
+    def resources(self):
+        """最近一次采样到的用量 ``{cpu_ms, peak_rss_mb}``；取不到的那项是 ``None``。
+
+        只读内存里的一份拷贝，不查进程、不等锁之外的东西，所以可以随便调。
+        """
+        with self._sample_lock:
+            return dict(self._resources)
 
     @property
     def run_log_enabled(self):
@@ -465,6 +601,7 @@ class Worker:
         threading.Thread(
             target=_drain, args=(self._process.stderr,), daemon=True
         ).start()
+        threading.Thread(target=self._sample_loop, daemon=True).start()
 
     def wait_ready(self):
         if self._wait(config.INIT_TIMEOUT, "子进程启动").get("event") != "ready":
@@ -487,7 +624,12 @@ class Worker:
         self._next_id += 1
         run_id = self._next_id
         self._send({"cmd": "run", "id": run_id})
-        event = self._wait(config.RUN_TIMEOUT, "执行")
+        self._start_sampling()
+        try:
+            # 超时单独抛 RunTimeout：manager 据此把 run.state 记成 timeout
+            event = self._wait(config.RUN_TIMEOUT, "执行", timeout_error=RunTimeout)
+        finally:
+            self._stop_sampling()
         kind = event.get("event")
         if kind == "result":
             result = event.get("result")
@@ -507,6 +649,8 @@ class Worker:
         # delete 与初始化线程可能同时停同一个子进程；串行化避免并发写管道。
         with self._stop_lock:
             self._stopping = True
+            self._sampling = False
+            self._sample_stop.set()
             process = self._process
             if process is None:
                 self._close_job()
@@ -539,12 +683,17 @@ class Worker:
         except (OSError, ValueError) as exc:
             raise WorkerError(f"向执行子进程发送命令失败：{_reason(exc)}") from exc
 
-    def _wait(self, timeout, what):
+    def _wait(self, timeout, what, timeout_error=WorkerError):
+        """等一条事件；超时先收掉子进程，再抛 ``timeout_error``（默认 WorkerError）。
+
+        单次执行传 :class:`RunTimeout`，这样「执行超时」与「运行期异常」在上层是
+        两个类型，不会被混成同一个失败。
+        """
         try:
             event = self._events.get(timeout=timeout)
         except queue.Empty:
             self._kill()
-            raise WorkerError(f"{what}超时（{timeout:g} 秒）") from None
+            raise timeout_error(f"{what}超时（{timeout:g} 秒）") from None
         if event is None:
             code = self._process.poll() if self._process is not None else None
             detail = "无退出码" if code is None else f"退出码 {code}"
@@ -553,6 +702,35 @@ class Worker:
             self._kill()
             raise WorkerError("执行子进程输出了无法解析的协议数据")
         return event
+
+    # -- 用量采样 --------------------------------------------------------
+    def _sample_loop(self):
+        """常驻采样线程：只在 ``_sampling`` 为真的那几轮真去查进程。"""
+        while not self._sample_stop.wait(_SAMPLE_INTERVAL):
+            if self._sampling:
+                self._sample_once()
+
+    def _sample_once(self):
+        if not self.alive:  # 进程不在就取不到；pid 还可能被复用，宁可给 None
+            return
+        sample = process_resources(self.pid)
+        with self._sample_lock:
+            for key, value in sample.items():
+                if value is not None:
+                    self._resources[key] = value
+
+    def _start_sampling(self):
+        # 已经采着就不清值：清值会让接口看到「running + null」，只在新一轮开始时清。
+        if not self._sampling:
+            with self._sample_lock:
+                self._resources = {"cpu_ms": None, "peak_rss_mb": None}
+        self._sampling = True
+        self._sample_once()
+
+    def _stop_sampling(self):
+        # 再采一次再收工：成功时子进程还活着，这一次就是这一轮的峰值。
+        self._sample_once()
+        self._sampling = False
 
     def _kill(self):
         process = self._process

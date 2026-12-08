@@ -64,6 +64,10 @@
   --color-busy-border: #b6d4fe;
   /* 警告 */
   --color-warn-fg: #9a6700;
+  /* 执行超时（琥珀/警示）：刻意和失败的红色分开——1px 虚线表示「卡住了」，不是「算错了」 */
+  --color-timeout-fg: #9a6700;
+  --color-timeout-bg: #fff8e5;
+  --color-timeout-border: #d4a72c;
 
   /* 尺寸上限 */
   --size-code-max: 260px;
@@ -179,6 +183,8 @@ code, pre { font-family: var(--font-mono); }
 .notice.info { border-color: var(--color-busy-border); }
 .notice.success { border-color: var(--color-ok-border); color: var(--color-ok-fg); }
 .notice.error { border-color: var(--color-fail-border); color: var(--color-fail-fg); }
+/* 警示（超时/中止）：用超时那组琥珀语义色，和失败的红色分开 */
+.notice.warn { border-color: var(--color-timeout-border); color: var(--color-timeout-fg); }
 
 /* MOCK 数据横幅：一眼看出这批数据不是真的 */
 .mock-banner {
@@ -242,6 +248,8 @@ code, pre { font-family: var(--font-mono); }
 }
 /* 失败态只用 1px 边线，不整块染色 */
 .card.is-error { border-color: var(--color-fail-border); }
+/* 执行超时：琥珀色 1px 边线，与失败的红分开 */
+.card.is-timeout { border-color: var(--color-timeout-border); }
 /* 展开的那张占满一整行，好放预览与运行记录 */
 .card.is-open { grid-column: 1 / -1; }
 
@@ -283,6 +291,28 @@ code, pre { font-family: var(--font-mono); }
 }
 .card-meta b { color: var(--color-text); font-weight: 600; }
 
+/* 「最近执行」这一格的三种形态：idle / 运行中 / 已结束（只换内容，不新增行） */
+.meta-last { display: inline-flex; }
+.meta-last-idle { display: inline-flex; gap: var(--gap-2xs); }
+.meta-run-live, .meta-run-final {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--gap-2xs);
+}
+.meta-run-live { color: var(--color-busy-fg); }
+.run-live-elapsed, .run-final-elapsed { color: var(--color-text); font-variant-numeric: tabular-nums; }
+.run-live-mem { color: var(--color-text-2); font-variant-numeric: tabular-nums; }
+/* 进行中指示点：脉动，reduce 下静止 */
+.run-dot {
+  flex: none;
+  align-self: center;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--color-busy-fg);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
 .card-actions { display: flex; gap: var(--gap-sm); margin-top: auto; padding-top: var(--gap-3xs); }
 
 /* 错误行：文字与 1px 左边线，不做底色 */
@@ -294,6 +324,11 @@ code, pre { font-family: var(--font-mono); }
   font-size: var(--font-xs);
   font-family: var(--font-mono);
   word-break: break-word;
+}
+/* 超时那一轮的 error 文案是被中止（不是算错）：跟着卡片边线/徽标一起走琥珀 */
+.error-line.is-timeout {
+  border-left-color: var(--color-timeout-border);
+  color: var(--color-timeout-fg);
 }
 
 /* ---- 状态徽章 ------------------------------------------------------ */
@@ -314,6 +349,13 @@ code, pre { font-family: var(--font-mono); }
   border-color: var(--color-busy-border);
   color: var(--color-busy-fg);
   animation: pulse 1.2s ease-in-out infinite;
+}
+/* 执行超时：琥珀色 + 1px 虚线边框，和失败的红徽标一眼分得开 */
+.badge-tone-timeout {
+  background: var(--color-timeout-bg);
+  border-style: dashed;
+  border-color: var(--color-timeout-border);
+  color: var(--color-timeout-fg);
 }
 
 @keyframes pulse {
@@ -513,6 +555,8 @@ code, pre { font-family: var(--font-mono); }
 .result-head { display: flex; align-items: center; gap: var(--gap-md); }
 .result-head h3 { font-size: var(--font-md); }
 .result-line { margin: var(--gap-xs) 0; color: var(--color-text-2); font-size: var(--font-xs); }
+/* 超时那一轮没有结果（被中止，不是算错）：面板这行跟着走琥珀 */
+.result-line.is-timeout { color: var(--color-timeout-fg); }
 .errors { margin: var(--gap-xs) 0; padding-left: var(--gap-3xl); color: var(--color-fail-fg); font-size: var(--font-xs); }
 .errors:empty { display: none; }
 
@@ -577,4 +621,5 @@ code, pre { font-family: var(--font-mono); }
   .collapse { transition: none; }
   .run-caret { transition: none; }
   .badge-tone-busy { animation: none; }
+  .run-dot { animation: none; }
 }
