@@ -18,7 +18,6 @@ import ctypes
 import json
 import os
 import queue
-import re
 import subprocess
 import sys
 import threading
@@ -28,22 +27,9 @@ from engine import runner, serialize
 from engine.errors import ValidationFailed
 from engine.registry import Registry
 
-from . import config
+from . import config, redact
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
-
-# 兜底：错误文案里的宿主机路径统一抹掉。
-# 覆盖盘符路径（允许空格，如 C:\Program Files）、UNC、正斜杠 UNC、~ 路径。
-_ABS_PATH = re.compile(
-    r"(?:[A-Za-z]:[\\/]|\\\\|(?<!:)//|~[\\/])"
-    r"(?:[^\\/:*?\"<>|\r\n]+[\\/])*"
-    r"[^\s\\/:*?\"<>|，。；：）]+"
-    r"(?=[\s'\"<>|，。；：）]|$)"
-)
-# OSError 的 str() 会把路径里的每个反斜杠写成两个；这类「双写」路径单独兜底。
-_ABS_PATH_ESCAPED = re.compile(
-    r"(?:[A-Za-z]:\\\\|\\\\\\\\|~\\\\|(?<!:)//)[^'\"\r\n，。；：）]*"
-)
 
 
 class WorkerError(Exception):
@@ -264,21 +250,17 @@ def process_resources(pid):
 
 
 def scrub(text, base_dir, workspace_dir=None):
-    """错误文案里不留宿主机绝对路径：已知目录变相对路径，其余路径变占位符。
+    """错误文案里不留宿主机绝对路径：与读出口同一套带名字的占位符。
 
-    ``str(OSError)`` 会把路径里的每个反斜杠写成两个（``'C:\\\\Users\\\\…'``），
-    所以已知目录前缀和盘符路径都要同时处理单反斜杠与双写两种写法。
+    词表在 :mod:`wfplatform.redact`（图目录 ``<graph>``、工作区 ``<workspace>``、
+    仓库根 ``<studio>``、用户主目录 ``<home>``、其余盘符 / UNC ``<path>``）。
+    与早先的做法不同的两点：不再“把已知目录前缀整段删掉”（``<graph>/flow.json``
+    才看得出是哪个目录、哪一层），也不再出现中文 ``<路径>``。
+
+    ``str(OSError)`` 会把路径里的每个反斜杠写成两个，双写形式在
+    :func:`~wfplatform.redact.scrub_paths` 里一并处理。
     """
-    text = str(text)
-    for root in (workspace_dir, base_dir, _PROJECT_ROOT):
-        if not root:
-            continue
-        plain = str(root)
-        escaped = plain.replace(os.sep, os.sep * 2)
-        text = text.replace(escaped + os.sep * 2, "").replace(escaped, "")
-        text = text.replace(plain + os.sep, "").replace(plain, "")
-    text = _ABS_PATH_ESCAPED.sub("<路径>", text)
-    return _ABS_PATH.sub("<路径>", text)
+    return redact.scrub_paths(text, base_dir, workspace_dir)
 
 
 # ---- 子进程 ------------------------------------------------------------
