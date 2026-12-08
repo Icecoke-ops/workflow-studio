@@ -74,12 +74,26 @@ curl -sS http://127.0.0.1:8680/api/graphs
     "uuid": "1dc67c93-f56f-46d4-80be-561c2a018deb",
     "name": "发布项目插件",
     "created_at": "2026-12-01T10:28:14+08:00",
-    "status": "ready"
+    "status": "ready",
+    "error": null,
+    "last_result": {"ok": true, "run_id": "20261208-133007-d898", "duration_ms": 406.6},
+    "run": {
+      "state": "ended",
+      "started_at": "2026-12-08T13:30:07.525+08:00",
+      "elapsed_ms": 407,
+      "pid": 26928,
+      "cpu_ms": 531,
+      "peak_rss_mb": 65.2,
+      "timeout_s": null
+    }
   }
 ]
 ```
 
-列表项只有 `uuid` / `name` / `created_at` / `status`；顺序不保证。要看 `error` / `last_result` 用详情接口。
+- 每条七键：`uuid` / `name` / `created_at` / `status` / `error` / `last_result` / `run`，与 `GET /api/graphs/{uuid}` **同源同形状**——一轮请求就够，不必为看 `error` / `last_result` / `run` 逐张拉详情。顺序不保证。
+- `error`：**仅** `status=error` 时是错误原文（与详情接口同一份文案），其余状态一律 `null`。
+- `last_result`：当前平台进程里最近一次 `run` 的摘要 `{ok, run_id, duration_ms}`；没跑过或平台重启后为 `null`。
+- `run`：就是详情接口那个 `run`，同一个 `manager.run_info()` 的七键整对象（`state` / `started_at` / `elapsed_ms` / `pid` / `cpu_ms` / `peak_rss_mb` / `timeout_s`）。`state ∈ idle|running|ended|failed|timeout`；资源取不到是 `null`，不填 `0`；`timeout_s` 只在 `state=timeout` 时是整数秒。运行中的图 `elapsed_ms` 是现算的，列表不会为它多等——逐个取只是内存读。
 
 ### POST /api/graphs
 
