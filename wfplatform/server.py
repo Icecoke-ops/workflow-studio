@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import config, runs
-from .manager import ManagerError, NotFound
+from .manager import GraphTimeout, ManagerError, NotFound
 from .store import FLOW, normalize_uuid
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -184,6 +184,10 @@ class PlatformHandler(BaseHTTPRequestHandler):
             result = self.server.manager.run(graph_uuid)
         except NotFound as exc:
             return self._reject(404, str(exc))
+        except GraphTimeout as exc:
+            # 执行超时是 409 里唯一带机器可读 code 的情况：同一个状态码还承载
+            # 「图未就绪」「图正在初始化」等，光看 409 当不了判据。
+            return self._reject(409, str(exc), code="run_timeout")
         except ManagerError as exc:
             return self._reject(409, str(exc))
         response = {"uuid": normalize_uuid(graph_uuid) or graph_uuid}
@@ -343,8 +347,12 @@ class PlatformHandler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def _reject(self, status, message):
-        self._json(status, {"ok": False, "error": message})
+    def _reject(self, status, message, code=None):
+        """错误响应：给 ``code`` 时才多一个机器可读的键，没给时形状与原来逐字节一致。"""
+        body = {"ok": False, "error": message}
+        if code is not None:
+            body["code"] = code
+        self._json(status, body)
 
 
 def _runs_dir(graph_uuid):

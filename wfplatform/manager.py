@@ -38,6 +38,15 @@ class GraphError(ManagerError):
     """图初始化或执行失败。"""
 
 
+class GraphTimeout(GraphError):
+    """单次执行超过 ``config.RUN_TIMEOUT``。
+
+    从 :class:`wfplatform.worker.RunTimeout` 转出来，单独一个类型是为了让接口能
+    给出机器可读的 ``code``（``run_timeout``），而不是让调用方去匹配 409 的文案：
+    同一个 409 还承载「图未就绪」「图正在初始化」等别的情况。
+    """
+
+
 class _Graph:
     """一张图在内存里的全部状态；meta.json 里的 status 只是初始值。"""
 
@@ -185,7 +194,7 @@ class Manager:
                 # 执行超时：与运行期失败是两个状态，但图照现行为置 error
                 self._run_settle(graph, worker, "timeout")
                 self._run_failed(graph, worker, str(exc))
-                raise GraphError(str(exc)) from exc
+                raise GraphTimeout(str(exc)) from exc
             except WorkerError as exc:
                 self._run_settle(graph, worker, "failed")
                 self._run_failed(graph, worker, str(exc))
