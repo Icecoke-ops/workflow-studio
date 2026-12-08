@@ -59,6 +59,7 @@ BASE_COMMIT = "6247704"
 
 _SERVERS = {}
 _PROOFS = {}
+_TIMEOUT_PROOF = {}
 
 _PLUGIN_SOURCE = '''\
 import time
@@ -302,14 +303,15 @@ def _json(name, method, path, body=None, content_type=None, timeout=120.0):
 # 图包
 # ---------------------------------------------------------------------------
 
-def _graph_zip(directory, flow):
+def _graph_zip(directory, flow, plugin_prelude=""):
+    """图包。``plugin_prelude`` 插在 components.py 最前面：给「初始化慢」的用例用。"""
     path = write_zip(
         directory,
         "graph.zip",
         {
             "flow.json": json.dumps(flow, ensure_ascii=False),
             "plugins/rs1/__init__.py": "",
-            "plugins/rs1/components.py": _PLUGIN_SOURCE,
+            "plugins/rs1/components.py": plugin_prelude + _PLUGIN_SOURCE,
             "plugins/rs1/types.py": 'TYPES = {"num": "数字"}\n',
         },
     )
@@ -331,7 +333,7 @@ def _flow(component, config=None, name="运行状态用例"):
     }
 
 
-def _submit(name, flow):
+def _submit(name, flow, plugin_prelude=""):
     if name not in _SERVERS:
         _boot(name)
     state = _SERVERS[name]
@@ -339,7 +341,7 @@ def _submit(name, flow):
         name,
         "POST",
         "/api/graphs",
-        body=_graph_zip(state["tmp"], flow),
+        body=_graph_zip(state["tmp"], flow, plugin_prelude),
         content_type="application/zip",
     )
     check(status == 201, f"提交图包应 201，实际 {status}：{payload!r}")
@@ -703,6 +705,87 @@ def case_timeout_distinct_from_failed():
     )
 
 
+def _timeout_409(name="timeout"):
+    """跑一次超时，把 409 响应缓存下来；没有 code 说明实现还没到位（两条用例一起 SKIP）。"""
+    if "body" in _TIMEOUT_PROOF:
+        return _TIMEOUT_PROOF
+    _boot(name, run_timeout=1)
+    _require_run_state(name)
+    slow = _submit(name, _flow("Sleep", {"seconds": 15.0}, name="code 用例的慢图"))
+    check(_graph_ready(name, slow)["status"] == "ready", "慢图应先就绪")
+    status, payload = _json(name, "POST", f"/api/graphs/{slow}/run")
+    check(
+        status == 409 and isinstance(payload, dict),
+        f"夹具：执行超时应回 409 JSON，实际 {status} {payload!r}",
+    )
+    # 这里不再「没有 code 就 skip」：code 已进契约，缺了就是违约（skip 会把缺字段伪装成没到位）。
+    _TIMEOUT_PROOF.update({"status": status, "body": payload, "uuid": slow})
+    return _TIMEOUT_PROOF
+
+
+def case_timeout_409_has_code():
+    """执行超时的 409 带 code=run_timeout（前端按 code 分类，不解析文案）。"""
+    proof = _timeout_409()
+    status, body = proof["status"], proof["body"]
+    check(status == 409, f"执行超时应是 409，实际 {status}：{body!r}")
+    check(
+        body.get("code") == "run_timeout",
+        f"超时的 409 必须带 code=\"run_timeout\"，实际 {body.get('code')!r}（整体 {body!r}）",
+    )
+    check(
+        body.get("ok") is False and isinstance(body.get("error"), str) and body["error"],
+        f"code 是新增字段，{{ok:false,error}} 的现有形状不该变：{body!r}",
+    )
+    check(
+        "超时" in body["error"],
+        f"错误文案仍要说明超时（人读的那一份）：{body['error']!r}",
+    )
+
+
+def case_other_409_has_no_code():
+    """其它失败体（图处于错误状态 / 图正在初始化 409、图不存在 404）**不许**带 code。"""
+    _timeout_409()  # 先确认 code 机制已到位；没到位就一起 skip
+
+    # a) 初始化失败的图：/run 回 409（图处于错误状态）
+    broken = _submit("timeout", _flow("没有这个组件", name="初始化失败图"))
+    meta = _graph_ready("timeout", broken)
+    check(
+        meta["status"] == "error",
+        f"夹具要让图初始化失败（否则测不到这一类 409）：{meta!r}",
+    )
+    status, body = _json("timeout", "POST", f"/api/graphs/{broken}/run")
+    check(status == 409, f"错误状态的图 /run 应是 409，实际 {status}：{body!r}")
+    check(body.get("ok") is False, f"失败体形状不该变（ok:false）：{body!r}")
+    check(
+        "code" not in body,
+        f"只有执行超时才给 code；「图处于错误状态」的 409 不许带 code（否则前端会把"
+        f"未就绪/初始化失败都当成超时）：{body!r}",
+    )
+
+    # b) 图还在初始化：/init 回 409（图正在初始化）
+    # （/run 在初始化中不会 409：_ensure_ready 会等 init 完再跑，所以这类 409 只能从 /init 摸到）
+    slow_init = "import time\ntime.sleep(2.5)\n"
+    pending = _submit(
+        "timeout", _flow("Echo", name="慢初始化图"), plugin_prelude=slow_init
+    )
+    status, body = _json("timeout", "POST", f"/api/graphs/{pending}/init")
+    check(status == 409, f"初始化中的图 /init 应是 409，实际 {status}：{body!r}")
+    check(
+        "code" not in body,
+        f"「图正在初始化」的 409 也不许带 code（409 不等于超时）：{body!r}",
+    )
+    check(body.get("ok") is False, f"失败体形状不该变（ok:false）：{body!r}")
+
+    # c) 404 的失败体也不许带 code（防止以后「所有错误都加 code」把分类搞糊）
+    missing = "11111111-2222-3333-4444-555555555555"
+    status, body = _json("timeout", "GET", f"/api/graphs/{missing}")
+    check(status == 404, f"不存在的图应是 404，实际 {status}：{body!r}")
+    check(
+        "code" not in body,
+        f"code 只给「执行超时」这一种；404（图不存在）的失败体不许带 code：{body!r}",
+    )
+
+
 def case_null_after_restart():
     """平台重启后，重启前没跑过的图资源仍是 null——不是 0，也不许估算。"""
     _require_run_state()
@@ -814,6 +897,8 @@ CASES = [
     ("跑成功：ended，last_result 形状不变", case_ended_state_detail),
     ("跑失败：failed（与超时区分）", case_failed_state),
     ("执行超时：state=timeout 且与 failed 不同取值", case_timeout_distinct_from_failed),
+    ("超时的 409 带 code=run_timeout", case_timeout_409_has_code),
+    ("其它失败体不许带 code：错误状态 / 正在初始化 409、图不存在 404", case_other_409_has_no_code),
     ("平台重启后：资源回 null 而不是 0", case_null_after_restart),
     ("/runs、/runs/<id>、DELETE、/flow 不回归", case_runs_endpoints_unchanged),
     ("红线：engine/ 与 hooks/ 零改动", case_engine_and_hooks_untouched),
