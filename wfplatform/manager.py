@@ -59,6 +59,7 @@ class _Graph:
         self.run_pid = None
         self.run_cpu_ms = None
         self.run_peak_rss_mb = None
+        self.run_timeout_s = None  # 整数秒，只在 state=="timeout" 时非 None
         self.run_worker = None  # 正在跑的那个子进程句柄（采样按它取）
         self.lock = threading.Lock()  # 同图 run 串行
         self.init_event = threading.Event()
@@ -79,10 +80,12 @@ class _Graph:
         return data
 
     def run_info(self):
-        """详情接口的 ``run`` 字段（六个键）：状态、开始时间、用时、用量。
+        """详情接口的 ``run`` 字段（七个键）：状态、开始时间、用时、用量、超时上限。
 
         ``running`` 时 ``elapsed_ms`` 是「到现在为止」的用时（每次请求现算），资源读
         子进程采样线程的最近一次结果；取不到就是 ``None``，不造 0、不估算。
+        ``timeout_s`` 只在 ``state=="timeout"`` 时是 ``config.RUN_TIMEOUT``（整数秒），
+        其余状态一律 ``None``——超时上限这种机器可读的值不给前端去解析错误文案。
         """
         if self.run_state == "running":
             worker = self.run_worker
@@ -94,6 +97,7 @@ class _Graph:
                 "pid": self.run_pid,
                 "cpu_ms": sample.get("cpu_ms", self.run_cpu_ms),
                 "peak_rss_mb": sample.get("peak_rss_mb", self.run_peak_rss_mb),
+                "timeout_s": self.run_timeout_s,
             }
         return {
             "state": self.run_state,
@@ -102,6 +106,7 @@ class _Graph:
             "pid": self.run_pid,
             "cpu_ms": self.run_cpu_ms,
             "peak_rss_mb": self.run_peak_rss_mb,
+            "timeout_s": self.run_timeout_s,
         }
 
 
@@ -378,6 +383,7 @@ class Manager:
             graph.run_pid = worker.pid
             graph.run_cpu_ms = None
             graph.run_peak_rss_mb = None
+            graph.run_timeout_s = None
             graph.run_worker = worker
 
     def _run_settle(self, graph, worker, state):
@@ -390,6 +396,10 @@ class Manager:
             graph.run_state = state
             graph.run_elapsed_ms = elapsed
             graph.run_worker = None
+            # 超时上限只在超时那一支给（整数秒），其余状态一律 None
+            graph.run_timeout_s = (
+                int(config.RUN_TIMEOUT) if state == "timeout" else None
+            )
             if sample.get("cpu_ms") is not None:
                 graph.run_cpu_ms = sample["cpu_ms"]
             if sample.get("peak_rss_mb") is not None:
