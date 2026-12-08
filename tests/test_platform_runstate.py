@@ -47,6 +47,8 @@ from _harness import check, free_port, port_open, run_cases, skip, wait_until, w
 
 PLATFORM_ROOT = Path(os.environ.get("WF_TEST_PLATFORM_ROOT") or ROOT)
 
+_ABS_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|^\\\\|(?<!:)//|~[\\/])")
+
 RUN_KEYS = {"state", "started_at", "elapsed_ms", "pid", "cpu_ms", "peak_rss_mb", "timeout_s"}
 # 「细节字段」＝除 state 之外的六个，idle / 重启后必须全 null
 RUN_DETAIL_KEYS = ("started_at", "elapsed_ms", "pid", "cpu_ms", "peak_rss_mb", "timeout_s")
@@ -118,6 +120,33 @@ class Sleep(Component):
         return {"value": f"slept {self.seconds}"}
 
 
+class PathNode(Component):
+    name = "PathNode"
+    title = "带路径配置"
+
+    @staticmethod
+    def config_schema():
+        return {
+            "path": {"type": "string", "default": ""},
+            "seconds": {"type": "number", "default": 0.0},
+        }
+
+    @staticmethod
+    def input_schema():
+        return {}
+
+    @staticmethod
+    def output_schema():
+        return {"value": {"type": "num"}}
+
+    def __init__(self, config):
+        self.path = config["path"]
+        self.seconds = config["seconds"]
+
+    def invoke(self):
+        return {"value": f"read {self.path} ({self.seconds}s)"}
+
+
 class Boom(Component):
     name = "Boom"
     title = "必炸"
@@ -141,7 +170,7 @@ class Boom(Component):
         raise RuntimeError("BOOM-SENTINEL 节点炸了")
 
 
-COMPONENTS = [Echo, Sleep, Boom]
+COMPONENTS = [Echo, Sleep, Boom, PathNode]
 '''
 
 
@@ -857,6 +886,138 @@ def _git(*args):
     return done.returncode, done.stdout, done.stderr
 
 
+_MIXED_NOTE = "数据在 D:\\数据\\raw.csv 里"
+
+
+def _path_flow(name="脱敏用例图"):
+    """flow.json 里故意写满宿主机绝对路径：env、节点 config 各一处（含一条混合文本）。"""
+    return {
+        "name": name,
+        "env": {
+            "MODE": "daily",
+            "DATA_DIR": "D:\\数据\\raw.csv",
+            "PLUGIN_HOME": "C:\\Users\\zh\\proj\\plugins",
+            "DATA_NOTE": _MIXED_NOTE,
+        },
+        "nodes": [
+            {
+                "id": "n1",
+                "plugin": "rs1",
+                "component": "PathNode",
+                "config": {"path": "D:\\数据\\raw.csv", "seconds": 0.25},
+                "inputs": {},
+            },
+            {
+                "id": "n2",
+                "plugin": "rs1",
+                "component": "Echo",
+                "config": {},
+                "inputs": {},
+            },
+        ],
+    }
+
+
+def _leaks(value, home=None):
+    """递归收集响应里像宿主机绝对路径的字符串。"""
+    found = []
+
+    def walk(item):
+        if isinstance(item, dict):
+            for child in item.values():
+                walk(child)
+        elif isinstance(item, list):
+            for child in item:
+                walk(child)
+        elif isinstance(item, str):
+            if _ABS_PATH.search(item) or (home and home and home in item):
+                found.append(item)
+
+    walk(value)
+    return found
+
+
+def case_flow_readout_scrubbed():
+    """GET /flow：flow.json 里的宿主机绝对路径（env、节点 config）读出来必须已脱敏。"""
+    _require_run_state()
+    uploaded = _path_flow()
+    uuid = _submit("default", uploaded)
+    status, flow = _json("default", "GET", f"/api/graphs/{uuid}/flow")
+    check(status == 200, f"GET /flow 应 200，实际 {status}：{flow!r}")
+    leaks = _leaks(flow, str(Path.home()))
+    check(
+        not leaks,
+        f"读出口必须 scrub()：/flow 里还有宿主机绝对路径 {leaks[:3]!r}"
+        f"（env 与节点 config 都要换，不只顶层）",
+    )
+    dumped = json.dumps(flow, ensure_ascii=False)
+    for marker in (
+        "D:\\数据\\raw.csv",
+        "C:\\Users\\zh\\proj\\plugins",
+        "C:\\Users\\zh",
+    ):
+        check(
+            marker not in dumped,
+            f"路径原文不该出现在 /flow 响应里：{marker!r}",
+        )
+
+
+def case_flow_structure_unchanged():
+    """脱敏只换字符串片段：/flow 的键集、节点、env 键名与非路径内容都不许变。"""
+    _require_run_state()
+    uploaded = _path_flow("结构不变用例图")
+    uuid = _submit("default", uploaded)
+    status, flow = _json("default", "GET", f"/api/graphs/{uuid}/flow")
+    check(status == 200, f"GET /flow 应 200，实际 {status}：{flow!r}")
+
+    check(
+        set(flow) == set(uploaded),
+        f"顶层键不该变：多了 {sorted(set(flow) - set(uploaded))}、"
+        f"少了 {sorted(set(uploaded) - set(flow))}",
+    )
+    check(flow.get("name") == uploaded["name"], f"无路径的字符串要原样：{flow.get('name')!r}")
+    got_ids = [item.get("id") for item in flow.get("nodes") or []]
+    want_ids = [item.get("id") for item in uploaded["nodes"]]
+    check(got_ids == want_ids, f"节点数/顺序不该变：{got_ids} != {want_ids}")
+    for got, want in zip(flow["nodes"], uploaded["nodes"]):
+        check(
+            set(got) == set(want),
+            f"节点 {want['id']} 的键不许变（脱敏不许吃掉字段）：{sorted(got)}",
+        )
+        check(
+            set(got.get("config") or {}) == set(want.get("config") or {}),
+            f"节点 {want['id']} 的 config 键名不许变：{sorted(got.get('config') or {})}",
+        )
+    check(
+        set(flow.get("env") or {}) == set(uploaded["env"]),
+        f"env 键名不许变：{sorted(flow.get('env') or {})}",
+    )
+    check(
+        (flow.get("env") or {}).get("MODE") == "daily",
+        f"没有路径的值要原样：MODE={(flow.get('env') or {}).get('MODE')!r}",
+    )
+    note = (flow.get("env") or {}).get("DATA_NOTE")
+    check(isinstance(note, str), f"DATA_NOTE 不该被丢掉：{note!r}")
+    check(
+        "数据在" in note and "里" in note,
+        f"脱敏只换路径片段，不许把整条字符串吞成占位符：{note!r}"
+        f"（原文 {_MIXED_NOTE!r}）",
+    )
+    check(
+        "raw.csv" not in note,
+        f"路径本身（含文件名）要换掉：{note!r}",
+    )
+    path_value = (flow["nodes"][0].get("config") or {}).get("path")
+    check(
+        isinstance(path_value, str) and "<" in path_value and ">" in path_value,
+        f"节点 config 的路径要换成占位符（如 <path>）：{path_value!r}",
+    )
+    check(
+        (flow["nodes"][0].get("config") or {}).get("seconds") == 0.25,
+        f"非字符串的值不许动：seconds={(flow['nodes'][0].get('config') or {}).get('seconds')!r}",
+    )
+
+
 def case_engine_and_hooks_untouched():
     """红线：engine/ 与 hooks/ 零改动（与冻结的 main 合并点比，含未提交改动）。"""
     code, _, err = _git("cat-file", "-e", f"{BASE_COMMIT}^{{commit}}")
@@ -901,6 +1062,8 @@ CASES = [
     ("其它失败体不许带 code：错误状态 / 正在初始化 409、图不存在 404", case_other_409_has_no_code),
     ("平台重启后：资源回 null 而不是 0", case_null_after_restart),
     ("/runs、/runs/<id>、DELETE、/flow 不回归", case_runs_endpoints_unchanged),
+    ("GET /flow 读出口脱敏（env 与节点 config 都要换）", case_flow_readout_scrubbed),
+    ("GET /flow 脱敏后结构不变（键/节点/非路径内容）", case_flow_structure_unchanged),
     ("红线：engine/ 与 hooks/ 零改动", case_engine_and_hooks_untouched),
     ("红线：wfplatform 不 import hooks", case_platform_does_not_import_hooks),
 ]
