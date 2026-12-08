@@ -87,16 +87,23 @@ def _replace_root(text, form, name):
     r"""把一个已知根换成带名字的占位符，并把**它后面那段路径**的分隔符统一成 ``/``。
 
     ``<home>/proj\plugins`` 这种半截 ``/`` 半截 ``\`` 只是显示难看，跟磁盘上的真实值
-    没关系，所以在替换的同一处顺手收干净：连续分隔符也收成一个。只有“确实命中了
-    已知根、后面紧跟分隔符”才动——普通字符串、图名（:class:`Raw`）、以及
-    ``_ABS_PATH`` 兜底换成 ``<path>`` 的整段都不做任何改写。
+    没关系，所以在替换的同一处顺手收干净：连续分隔符也收成一个。
+
+    **边界匹配**：根后面必须紧跟分隔符（``/`` 或 ``\``）或正好到字符串结尾才算命中。
+    否则整段不碰，留给 :data:`_ABS_PATH` 按通用规则换成 ``<path>``——``C:\Users\zhang``
+    不能被当成 ``<home>`` 的命中（那会把尾巴 ``ang\…`` 漏出来，比不脱敏更糟）。
+    普通字符串、图名（:class:`Raw`）与 ``<path>`` 分支都不做任何改写。
     """
 
     def tighten(match):
+        if match.group(1) is None:  # 根后面直接就是结尾：只认根本身
+            return name
         return name + "/" + _SEP_RUN.sub("/", match.group(1))
 
-    pattern = re.compile(re.escape(form) + r"[\\/]+([^\s'\"<>|，。；：）]*)")
-    return pattern.sub(tighten, text).replace(form, name)
+    pattern = re.compile(
+        re.escape(form) + r"(?:[\\/]+([^\s'\"<>|，。；：）]*)|(?=$))"
+    )
+    return pattern.sub(tighten, text)
 
 
 def scrub_json(value, scrub=None):
