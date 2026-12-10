@@ -26,7 +26,7 @@
 图目录 ``<graph>``、仓库根 ``<studio>``、用户主目录 ``<home>``，其余盘符 / UNC /
 ``~/`` 路径一律 ``<path>``——与 ``docs/skill/references/platform.md`` 一致；与 Studio
 的词表不完全相同（Studio 另有 ``<project>`` / ``<python>``）。词表只一份，在
-:mod:`wfplatform.redact`。``read_all()`` **不脱敏**：它给平台内部用（清理、诊断）。
+:mod:`wfplatform.redact`。
 
 执行子进程的错误文案（``worker.scrub``）走同一套带名字的占位符（见
 ``platform.md``）；``/api`` 响应的统一兜底出口在 ``PlatformHandler._json``。
@@ -54,14 +54,6 @@ _RUN_ID = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$")
 def dir_for(graph_uuid):
     """一张图的记录目录 ``<RUNS_DIR>/<uuid>``；``graph_uuid`` 需先规范化。"""
     return config.RUNS_DIR / str(graph_uuid)
-
-
-def read_all(directory):
-    """目录里全部记录，按 ``started_at`` 升序；坏文件跳过，目录不存在返回 ``[]``。
-
-    **不脱敏**（内部用）；对外出口是 :func:`summaries` / :func:`find`。
-    """
-    return _records(directory)
 
 
 def summaries(directory, limit, before=None, scrub=None):
