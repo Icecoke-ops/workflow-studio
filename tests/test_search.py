@@ -34,11 +34,11 @@ class LinearModel(SearchableModel):
     def get_params(self):
         return dict(self.params)
 
-    def clone(self, **params):
+    def with_params(self, **params):
         return LinearModel({**self.params, **params})
 
     def fit(self, x, y):
-        return self
+        return LinearModel(self.params)
 
     def predict(self, x):
         return self.params["a"] * np.asarray(x)[:, 0] + self.params["b"]
@@ -275,7 +275,7 @@ def case_search_real_ml_model():
     from _harness import invoke
 
     x, y = _data()
-    model = invoke(get_registry(), "ml", "Ridge", {}, x=x, y=y)["model"]
+    model = invoke(get_registry(), "ml", "Ridge", {})["model"]
     component = _component(
         "GeneticSearch",
         {
@@ -334,10 +334,7 @@ def case_search_workflow_validates():
                 "plugin": "ml",
                 "component": "Ridge",
                 "config": {},
-                "inputs": {
-                    "x": {"from": "n3", "port": "x_train"},
-                    "y": {"from": "n3", "port": "y_train"},
-                },
+                "inputs": {},
             },
             {
                 "id": "n5",
@@ -359,12 +356,23 @@ def case_search_workflow_validates():
                 "config": {"path": "${workspace}/best.joblib"},
                 "inputs": {"model": {"from": "n5", "port": "model"}},
             },
+            {
+                "id": "n7",
+                "plugin": "ml",
+                "component": "TrainModel",
+                "config": {},
+                "inputs": {
+                    "model": {"from": "n4", "port": "model"},
+                    "x": {"from": "n3", "port": "x_train"},
+                    "y": {"from": "n3", "port": "y_train"},
+                },
+            },
         ],
     }
     report = validate(get_registry(), raw)
     check(report.ok, f"search 工作流应校验通过：{report.errors}")
     check(
-        report.workflow.order == ["n1", "n2", "n3", "n4", "n5", "n6"],
+        report.workflow.order == ["n1", "n4", "n2", "n3", "n5", "n7", "n6"],
         f"执行顺序不对：{report.workflow.order}",
     )
 

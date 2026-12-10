@@ -143,8 +143,9 @@ class _SearchBase(Component):
         score = -math.inf
         candidate = None
         try:
-            candidate = self.model.clone(**params)
-            candidate.fit(self.x_train, self.y_train)
+            candidate = self.model.with_params(**params).fit(
+                self.x_train, self.y_train
+            )
             prediction = candidate.predict(self.x_valid)
             value = metric_score(self.metric, self.y_valid, prediction)
             if math.isfinite(value):

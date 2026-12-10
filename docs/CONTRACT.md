@@ -132,16 +132,26 @@ class LoadCSV(Component):
 
 所以 `pre` / `infer` 这类改名，第一次执行就会被抓住。
 
-### 3.4 可搜参模型（SearchableModel）
+### 3.4 可训练 / 可搜参模型（TrainableModel / SearchableModel）
 
-需要被参数搜索算法（`search` 插件）调优的模型，继承 `iceengine.public.SearchableModel`（它本身是 `PredictorModel` 的子类），额外实现四个方法：
+模型节点（`Ridge` 等）只输出**未训练规格**，类型仍是 `std_1.0@model`；训练由 `ml.TrainModel` 节点完成。专家模型等本来就能预测的模型只实现 `PredictorModel`，直接接预测节点，不经过 `TrainModel`。
+
+```python
+class TrainableModel(PredictorModel):
+    def fit(x, y) -> PredictorModel: ...   # 必须纯：不改 self，返回新模型
+
+class SearchableModel(TrainableModel):
+    def with_params(**params) -> SearchableModel: ...  # 不传参 = 复制
+    def get_params() -> dict: ...
+    def search_space(context=None) -> dict: ...
+```
 
 | 方法 | 契约 |
 |---|---|
-| `search_space(context=None)` | 返回 `{参数名: 描述}`；`context` 可含 `n_features` / `n_samples`。只列要搜的参数 |
-| `get_params()` | 返回当前基础参数（不含训练状态）；搜索算法用它做初始个体 |
-| `clone(**params)` | 用基础参数 + 覆盖参数造一个**未训练**副本，不能复用已 fit 的 estimator |
-| `fit(x, y)` | 在训练集上训练并返回自己（或新的已训练对象）；`predict` 仍来自 `PredictorModel` |
+| `fit(x, y)` | 训练并返回**新的**已训练模型；禁止修改 `self`，否则同一规格分叉给多个 Train 会互相污染 |
+| `with_params(**params)` | 复制一份未训练规格并覆盖指定超参数；`with_params()` 等价于复制 |
+| `get_params()` | 返回当前基础参数（不含训练状态） |
+| `search_space(context=None)` | 返回 `{参数名: 描述}`；`context` 可含 `n_features` / `n_samples` |
 
 参数空间只允许三种描述，统一用 `iceengine.public.check_search_space()` 校验：
 
@@ -158,6 +168,8 @@ class LoadCSV(Component):
 - `choice`：非空、去重，值只能是字符串 / 数字 / 布尔 / null；
 - 不在空间里的参数保持 `get_params()` 的基础值，不会被清掉；
 - 候选 `fit` 失败由搜索算法记最低分，不中断整轮。
+
+`TrainModel` 输入 `model + x + y`，输出已训练 `std@model`；非 `TrainableModel` 会明确报错。
 
 `search` 插件提供 `GeneticSearch` / `AntColonySearch` / `SimulatedAnnealing` / `ParticleSwarmOptimization` 四个组件，输入 `model + x_train/y_train + x_valid/y_valid`，输出 `model / best_params / history / best_score`。它们只依赖 `SearchableModel` 协议，不 import 任何具体模型插件。
 
@@ -215,7 +227,10 @@ class LoadCSV(Component):
      "config": {"feature": ["x"], "target": "y"},
      "inputs": {"data": {"from": "n1", "port": "table"}}},
     {"id": "n3", "plugin": "ml", "component": "LinearRegression",
-     "inputs": {"x": {"from": "n2", "port": "x"},
+     "config": {}, "inputs": {}},
+    {"id": "n4", "plugin": "ml", "component": "TrainModel",
+     "inputs": {"model": {"from": "n3", "port": "model"},
+                "x": {"from": "n2", "port": "x"},
                 "y": {"from": "n2", "port": "y"}}}
   ]
 }
@@ -331,7 +346,7 @@ Studio 是两层进程：
 
 | 方法 | 路径 | 响应 |
 |---|---|---|
-| GET | `/api/health` | `{"ok":true,"engine":"0.9.0","plugins":8,"components":38}` |
+| GET | `/api/health` | `{"ok":true,"engine":"0.9.0","plugins":8,"components":39}` |
 | GET | `/api/plugins` | `{"plugins":[{name,version,title,types:[{id,desc}],components:[{name,title,desc,config_schema,input_schema,output_schema}]}]}` |
 | GET | `/api/project` | `{"ok":true,"root","name","launcher","plugins":{"global":n,"project":n},"skipped":[{"file","path","reason","source"}],"errors":[]}` |
 | GET | `/api/tree` | `?path=<项目内相对路径>`（空串=项目根）→ `{"ok":true,"path","entries":[{name,path,kind:"dir"\|"file",size?}],"errors":[]}`，只列一层，目录在前 |

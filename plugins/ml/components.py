@@ -9,6 +9,7 @@ from ml.impl.regressors import (
     RandomForestRegressor,
     Ridge,
 )
+from ml.impl.train import TrainModel
 
 PLUGIN_NAME = "ml"
 PLUGIN_VERSION = "1.0"
@@ -22,4 +23,5 @@ COMPONENTS = [
     PredictModel,
     SaveModel,
     LoadModel,
+    TrainModel,
 ]

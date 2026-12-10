@@ -110,7 +110,7 @@ def case_run_ok():
     check(code == 0, f"run 好文件应 exit 0，实际 {code}；stderr：{err!r}")
     check("[开始执行]" in out, f"缺少 [开始执行]：{out!r}")
     check("[完成]" in out, f"缺少 [完成]：{out!r}")
-    for node_id in ("n1", "n2", "n3", "n4", "n5", "n6", "n7"):
+    for node_id in ("n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"):
         check(node_id in out, f"运行输出里应包含节点 {node_id}：{out!r}")
     check(err == "", f"run 好文件不应输出错误：{err!r}")
 
@@ -415,7 +415,7 @@ def case_plugins_command():
 
 
 def _demo_order():
-    return ["n1", "n2", "n3", "n4", "n5", "n6", "n7"]
+    return ["n1", "n4", "n2", "n3", "n8", "n5", "n6", "n7"]
 
 
 def _read_json_file(path):
@@ -503,7 +503,7 @@ def case_json_out_execution_failure():
               f"结果文件应是 ok:false + errors：{payload}")
         check(payload["order"] == _demo_order(), f"失败时 order 保留拓扑序：{payload['order']}")
         check(
-            [node["id"] for node in payload["nodes"]] == _demo_order()[:2],
+            [node["id"] for node in payload["nodes"]] == _demo_order()[:3],
             f"已执行节点 + 失败节点应到 n2，n3 之后不出现：{[node['id'] for node in payload['nodes']]}",
         )
         check(payload["nodes"][-1]["error"] is not None, "失败节点应带 error")

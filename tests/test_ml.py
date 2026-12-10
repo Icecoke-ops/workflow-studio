@@ -49,11 +49,16 @@ def training_arrays():
     return frame[["x1", "x2"]].to_numpy(), frame[["y"]].to_numpy()
 
 
+def model_spec(component, config=None, registry=None):
+    return invoke(registry or get_registry(), "ml", component, config or {})["model"]
+
+
 def train(component, config=None, registry=None):
+    spec = model_spec(component, config, registry)
     x, y = training_arrays()
-    return invoke(registry or get_registry(), "ml", component, config or {}, x=x, y=y)[
-        "model"
-    ]
+    return invoke(
+        registry or get_registry(), "ml", "TrainModel", {}, model=spec, x=x, y=y
+    )["model"]
 
 
 def assert_predicts(component, config=None):
@@ -98,6 +103,28 @@ def _safe_value(spec):
     return spec["values"][-1]
 
 
+class _PlainPredictor(PredictorModel):
+    def predict(self, x):
+        return np.zeros(len(x))
+
+
+def case_train_model_rejects_plain_model():
+    x, y = training_arrays()
+    expect_raises(
+        ValueError,
+        lambda: invoke(
+            get_registry(),
+            "ml",
+            "TrainModel",
+            {},
+            model=_PlainPredictor(),
+            x=x,
+            y=y,
+        ),
+        "不支持训练",
+    )
+
+
 def case_searchable_models():
     """可搜参模型要能返回合法参数空间，clone/fit 后还能预测。"""
     configs = {
@@ -108,21 +135,27 @@ def case_searchable_models():
     }
     x, y = training_arrays()
     for name, config in configs.items():
-        model = train(name, config)
-        check(isinstance(model, SearchableModel), f"{name} 应实现 SearchableModel")
-        space = check_search_space(model.search_space())
+        spec = model_spec(name, config)
+        check(isinstance(spec, SearchableModel), f"{name} 应实现 SearchableModel")
+        space = check_search_space(spec.search_space())
         check(space, f"{name} 的参数空间不能为空")
-        overrides = {key: _safe_value(spec) for key, spec in space.items()}
-        clone = model.clone(**overrides)
-        check(isinstance(clone, SearchableModel), f"{name}.clone 应返回 SearchableModel")
-        params = clone.get_params()
+        overrides = {key: _safe_value(item) for key, item in space.items()}
+        candidate = spec.with_params(**overrides)
+        check(isinstance(candidate, SearchableModel), f"{name}.with_params 应返回 SearchableModel")
+        check(candidate is not spec, f"{name}.with_params 必须返回新对象")
+        params = candidate.get_params()
         for key, value in overrides.items():
-            check(params.get(key) == value, f"{name}.clone 未写入参数 {key}={value!r}")
-        clone.fit(x, y)
-        predictions = clone.predict(x)
-        check(len(predictions) == len(x), f"{name} clone 后预测行数不对")
+            check(params.get(key) == value, f"{name}.with_params 未写入参数 {key}={value!r}")
+        trained = candidate.fit(x, y)
+        check(trained is not candidate, f"{name}.fit 必须返回新对象（纯 fit）")
+        check(
+            getattr(candidate, "estimator", None) is None,
+            f"{name}.fit 不能原地训练规格",
+        )
+        predictions = trained.predict(x)
+        check(len(predictions) == len(x), f"{name} fit 后预测行数不对")
 
-    linear = train("LinearRegression")
+    linear = model_spec("LinearRegression")
     check(isinstance(linear, SearchableModel), "LinearRegression 也应实现 SearchableModel")
     check(
         check_search_space(linear.search_space(), allow_empty=True) == {},
@@ -480,7 +513,8 @@ CASES = [
     ("Lasso 训练并输出 PredictorModel", case_lasso),
     ("RandomForestRegressor 训练并输出 PredictorModel", case_random_forest),
     ("GradientBoostingRegressor 训练并输出 PredictorModel", case_gradient_boosting),
-    ("可搜参模型：空间合法、clone/fit 可预测", case_searchable_models),
+    ("可搜参模型：空间合法、with_params/fit 可预测", case_searchable_models),
+    ("TrainModel 拒绝非可训练模型", case_train_model_rejects_plain_model),
     ("PredictModel 入 x 数组、出 predictions 数组", case_predict_model_outputs_array),
     ("SaveModel/LoadModel 同进程往返预测逐位一致", case_save_load_roundtrip),
     ("新进程加载保存的模型并复现指标", case_save_load_cross_process),

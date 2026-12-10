@@ -22,7 +22,7 @@
 | `plugins/table/` | 数据处理：选列改列、过滤排序、缺失值、值计数（11 个组件） |
 | `plugins/dataset/` | 数据集处理：拆分特征 / 目标、切训练/测试集、打乱行序（3 个组件） |
 | `plugins/feature/` | 特征处理：独热编码、标准化（2 个组件） |
-| `plugins/ml/` | 机器学习回归：5 个回归模型、通用预测、模型保存与加载（8 个组件；依赖 numpy、scikit-learn、joblib） |
+| `plugins/ml/` | 机器学习回归：5 个回归模型、训练、通用预测、模型保存与加载（9 个组件；依赖 numpy、scikit-learn、joblib） |
 | `plugins/eval/` | 评估：回归指标（1 个组件；依赖 pandas、scikit-learn） |
 | `plugins/search/` | 参数搜索：遗传算法、蚁群、模拟退火、粒子群（4 个组件；依赖 numpy、pandas） |
 | `studio/` | 本地 Web 后端（标准库 `ThreadingHTTPServer`）：落地页、项目服务、前端构建产物 |
@@ -58,12 +58,12 @@ iceengine plugins                              # 只看到 std，说明还没装
 | `table`（pandas） | `SelectColumns` `DropColumns` `RenameColumns` `CastColumn` `FilterRows` `SortRows` `HeadRows` `ConcatTables` `FillMissing` `DropMissing` `ValueCounts` |
 | `dataset`（pandas、numpy） | `SplitXY` `SplitTable` `ShuffleTable` |
 | `feature`（pandas、scikit-learn） | `OneHotEncode` `StandardScale` |
-| `ml`（numpy、scikit-learn、joblib） | `LinearRegression` `Ridge` `Lasso` `RandomForestRegressor` `GradientBoostingRegressor` `PredictModel` `SaveModel` `LoadModel` |
+| `ml`（numpy、scikit-learn、joblib） | `LinearRegression` `Ridge` `Lasso` `RandomForestRegressor` `GradientBoostingRegressor` `TrainModel` `PredictModel` `SaveModel` `LoadModel` |
 | `eval`（pandas、scikit-learn） | `EvaluateRegression` |
 | `search`（numpy、pandas） | `GeneticSearch` `AntColonySearch` `SimulatedAnnealing` `ParticleSwarmOptimization` |
 | `std`（无第三方依赖） | 内置标准类型 `table` / `array` / `number` / `string` / `boolean` / `model`，没有组件 |
 
-7 个目录插件共 38 个组件，加上引擎内置的 `std` 共 8 个插件（`/api/health` 的 `plugins` 为 8、`components` 为 38）。
+7 个目录插件共 39 个组件，加上引擎内置的 `std` 共 8 个插件（`/api/health` 的 `plugins` 为 8、`components` 为 39）。
 
 `SplitXY` 把一张表拆成特征矩阵 `x` 和目标矩阵 `y`（都是 `std_1.0@array`），行序一一对应；`SplitTable` 再按同一组行切成 `x_train` / `x_test` / `y_train` / `y_test` 四份。`PredictModel` 接任何 `std_1.0@model`，所以模型插件换了也不用改流程。
 
@@ -186,7 +186,16 @@ python -m wfplatform        # 启动平台，默认 http://127.0.0.1:8680
       "id": "n3",
       "plugin": "ml",
       "component": "LinearRegression",
+      "config": {},
+      "inputs": {}
+    },
+    {
+      "id": "n4",
+      "plugin": "ml",
+      "component": "TrainModel",
+      "config": {},
       "inputs": {
+        "model": { "from": "n3", "port": "model" },
         "x": { "from": "n2", "port": "x" },
         "y": { "from": "n2", "port": "y" }
       }
@@ -194,6 +203,8 @@ python -m wfplatform        # 启动平台，默认 http://127.0.0.1:8680
   ]
 }
 ```
+
+模型节点只输出“未训练规格”；真正训练要接 `ml.TrainModel`（`model + x + y`）。专家模型等本来就能预测的模型可以直接接预测节点。
 
 节点只有五个字段：`id`、`plugin`、`component`、`config`、`inputs`。连线是 `inputs.<输入端口> = {"from": 上游节点 id, "port": 上游输出端口}`。没有输入的节点就是起点，不存在专门的 start 节点。文件内容就是这张图，扩展名 `.flow` 只是编辑器用来判断「点开它该进画布」；命令行接受任意扩展名的 JSON。
 

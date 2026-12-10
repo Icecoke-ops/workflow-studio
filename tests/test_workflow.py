@@ -55,7 +55,7 @@ def case_demo_valid():
     check(report.ok, f"regression_demo.flow 应校验通过，实际错误：{report.errors}")
     check(report.warnings == [], f"regression_demo.flow 不应有警告：{report.warnings}")
     check(
-        report.order == ["n1", "n2", "n3", "n4", "n5", "n6", "n7"],
+        report.order == ["n1", "n4", "n2", "n3", "n8", "n5", "n6", "n7"],
         f"拓扑顺序不对：{report.order}",
     )
     check(report.workflow is not None, "校验通过时应生成 Workflow")
@@ -73,6 +73,11 @@ def case_demo_valid():
     check(
         (n4.plugin, n4.component) == ("ml", "LinearRegression"),
         f"n4 应为 ml.LinearRegression，实际 {n4.plugin}.{n4.component}",
+    )
+    n8 = report.workflow.nodes["n8"]
+    check(
+        (n8.plugin, n8.component) == ("ml", "TrainModel"),
+        f"n8 应为 ml.TrainModel，实际 {n8.plugin}.{n8.component}",
     )
     n5 = report.workflow.nodes["n5"]
     check(
@@ -189,23 +194,23 @@ def case_required_input_missing():
     nodes = [
         node(
             "n1",
-            "ml",
-            "LinearRegression",
-            config={},
+            "table",
+            "SelectColumns",
+            config={"columns": ["x"]},
         )
     ]
     report = validate(get_registry(), {"name": "t", "nodes": nodes})
-    expect_error(report, "缺少必填输入", "x")
+    expect_error(report, "缺少必填输入", "data")
 
 
 def case_source_node_missing():
     nodes = [
         node(
             "n1",
-            "ml",
-            "LinearRegression",
-            config={},
-            inputs={"x": {"from": "ghost", "port": "x"}},
+            "table",
+            "SelectColumns",
+            config={"columns": ["x"]},
+            inputs={"data": {"from": "ghost", "port": "table"}},
         )
     ]
     report = validate(get_registry(), {"name": "t", "nodes": nodes})
@@ -283,10 +288,10 @@ def case_edge_unknown_field():
         source_node("n1"),
         node(
             "n2",
-            "ml",
-            "LinearRegression",
-            config={},
-            inputs={"x": {"from": "n1", "port": "table", "extra": 1}},
+            "table",
+            "SelectColumns",
+            config={"columns": ["y"]},
+            inputs={"data": {"from": "n1", "port": "table", "extra": 1}},
         ),
     ]
     report = validate(get_registry(), {"name": "t", "nodes": nodes})

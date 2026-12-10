@@ -67,7 +67,7 @@ def main():
             == ["dataio", "dataset", "eval", "feature", "ml", "search", "std", "table"],
             f"插件集合 {sorted(registry.plugins)}",
         )
-        check(len(registry.components) == 38, f"组件数 {len(registry.components)}")
+        check(len(registry.components) == 39, f"组件数 {len(registry.components)}")
         check("std_1.0@model" in registry.types, "标准模型类型已注册")
         check("std_1.0@table" in registry.types, "标准表格类型已注册")
         check("std_1.0@array" in registry.types, "标准数组类型已注册")
@@ -82,7 +82,7 @@ def main():
                 print(f"  [错误] {error}")
         check(report.ok, "示例工作流校验通过")
         check(
-            report.order == ["n1", "n2", "n3", "n4", "n5", "n6", "n7"],
+            report.order == ["n1", "n4", "n2", "n3", "n8", "n5", "n6", "n7"],
             f"拓扑顺序 {report.order}",
         )
 

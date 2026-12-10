@@ -8,7 +8,14 @@ import。``iceengine`` 下的其他模块（loader / registry / runner / ...）�
 宿主常用的 ``Registry`` / ``run`` / ``prepare`` / ``run_once`` / ``serialize``，都从这里导出。
 """
 
-from .api import Component, PredictorModel, SearchableModel, check_search_space, expand_env
+from .api import (
+    Component,
+    PredictorModel,
+    SearchableModel,
+    TrainableModel,
+    check_search_space,
+    expand_env,
+)
 from .env import new_run_id, parse_pairs
 from .errors import (
     ExecutionError,
@@ -35,6 +42,7 @@ __all__ = [
     # 插件 SDK
     "Component",
     "PredictorModel",
+    "TrainableModel",
     "SearchableModel",
     "check_search_space",
     "expand_env",

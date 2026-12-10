@@ -245,7 +245,7 @@ GET http://127.0.0.1:51234/api/health
 ```
 
 ```json
-{"ok": true, "engine": "0.9.0", "plugins": 8, "components": 38}
+{"ok": true, "engine": "0.9.0", "plugins": 8, "components": 39}
 ```
 
 ### GET /api/plugins
@@ -316,7 +316,7 @@ GET http://127.0.0.1:51234/api/plugins
 }
 ```
 
-示例只截取 `std` 与 `dataio.LoadCSV`；真实响应列出 8 个插件、38 个组件。
+示例只截取 `std` 与 `dataio.LoadCSV`；真实响应列出 8 个插件、39 个组件。
 
 字段含义：
 

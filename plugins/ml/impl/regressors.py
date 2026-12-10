@@ -12,14 +12,11 @@ class _Regressor(Component):
 
     @staticmethod
     def input_schema():
-        return {
-            "x": {"types": ["std_1.0@array"], "required": True, "title": "特征矩阵"},
-            "y": {"types": ["std_1.0@array"], "required": True, "title": "目标向量"},
-        }
+        return {}
 
     @staticmethod
     def output_schema():
-        return {"model": {"type": "std_1.0@model", "title": "模型"}}
+        return {"model": {"type": "std_1.0@model", "title": "模型规格"}}
 
     def __init__(self, config):
         self.estimator_cls = _estimator_class(self.sklearn_module, self.sklearn_name)
@@ -30,9 +27,8 @@ class _Regressor(Component):
         }
         self.space = dict(self.param_space)
 
-    def invoke(self, x, y):
-        model = SklearnModel(self.estimator_cls, self.params, self.space)
-        return {"model": model.fit(x, y)}
+    def invoke(self):
+        return {"model": SklearnModel(self.estimator_cls, self.params, self.space)}
 
 
 def _estimator_class(module, name):

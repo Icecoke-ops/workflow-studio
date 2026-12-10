@@ -39,7 +39,15 @@
       "plugin": "ml",
       "component": "LinearRegression",
       "config": {},
+      "inputs": {}
+    },
+    {
+      "id": "n8",
+      "plugin": "ml",
+      "component": "TrainModel",
+      "config": {},
       "inputs": {
+        "model": { "from": "n4", "port": "model" },
         "x": { "from": "n3", "port": "x_train" },
         "y": { "from": "n3", "port": "y_train" }
       }
@@ -50,7 +58,7 @@
       "component": "PredictModel",
       "config": {},
       "inputs": {
-        "model": { "from": "n4", "port": "model" },
+        "model": { "from": "n8", "port": "model" },
         "x": { "from": "n3", "port": "x_test" }
       }
     },

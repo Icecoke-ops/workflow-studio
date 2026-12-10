@@ -121,7 +121,7 @@ COMPONENTS = [Echo]
 
 ## 6. 引擎自带插件与组件速查（1.0）
 
-7 个目录插件 + 内置 `std`，共 38 个组件。这里只给选型需要的名字、端口与关键参数，**权威仍是 `GET /api/plugins`**；拿不准就查它。
+7 个目录插件 + 内置 `std`，共 39 个组件。这里只给选型需要的名字、端口与关键参数，**权威仍是 `GET /api/plugins`**；拿不准就查它。
 
 | 插件 | 标题 | 组件数 | 自有类型 |
 |---|---|---|---|
@@ -129,12 +129,14 @@ COMPONENTS = [Echo]
 | `table` | 数据处理 | 11 | — |
 | `dataset` | 数据集处理 | 3 | — |
 | `feature` | 特征 | 2 | — |
-| `ml` | 机器学习回归 | 8 | — |
+| `ml` | 机器学习回归 | 9 | — |
 | `eval` | 评估 | 1 | — |
 | `search` | 启发式参数搜索 | 4 | — |
 | `std` | 标准类型（引擎内置） | 0 | 6 个标准类型：`table` / `array` / `number` / `string` / `boolean` / `model` |
 
 `search` 的 4 个组件是 `GeneticSearch` / `AntColonySearch` / `SimulatedAnnealing` / `ParticleSwarmOptimization`，输入都是 `model + x_train/y_train + x_valid/y_valid`，输出 `model / best_params / history / best_score`；`model` 必须实现 `SearchableModel`（见 `docs/CONTRACT.md` §3.4）。
+
+`ml` 的模型节点（`Ridge` / `RandomForestRegressor` 等）只输出未训练规格，必须经过 `ml.TrainModel`（`model + x + y`）才能得到可预测模型；专家模型等本来就能预测的模型可以直接接预测节点。
 
 **类型分水岭**：表数据流到 `dataset.SplitXY` 为止——它把一张表拆成 `x` / `y` 两个 array；再往后（`SplitTable` → `feature.StandardScale` → 训练 → `PredictModel` → `EvaluateRegression`）全是 array，最后评估把指标汇总回一张 table。编码（`feature.OneHotEncode`）、打乱（`dataset.ShuffleTable`）这类表操作放在 `SplitXY` 之前。
 

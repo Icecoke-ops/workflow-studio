@@ -6,10 +6,10 @@ from iceengine.public import SearchableModel, check_array, check_search_space
 
 
 class SklearnModel(SearchableModel):
-    """可预测、也可被搜索算法 clone/fit 的 sklearn 模型。
+    """可预测、可训练、也可被搜索算法调参的 sklearn 模型。
 
-    ``estimator_cls`` 与 ``params`` 是模型的“配方”：``clone(**覆盖)`` 生成未训练副本，
-    ``fit(x, y)`` 才真正训练。保存模型时存的是类对象 + 参数 dict，没有 lambda。
+    ``estimator_cls`` 与 ``params`` 是模型的“配方”：``with_params(**覆盖)`` 生成未训练
+    副本，``fit(x, y)`` 才训练并返回新对象；原规格永远不被修改。
     """
 
     def __init__(self, estimator_cls, params, space, estimator=None):
@@ -24,9 +24,10 @@ class SklearnModel(SearchableModel):
     def search_space(self, context=None):
         return copy.deepcopy(self.space)
 
-    def clone(self, **params):
-        merged = {**self.params, **params}
-        return SklearnModel(self.estimator_cls, merged, self.space)
+    def with_params(self, **params):
+        return SklearnModel(
+            self.estimator_cls, {**self.params, **params}, self.space
+        )
 
     def fit(self, x, y):
         check_array(x)
@@ -35,12 +36,12 @@ class SklearnModel(SearchableModel):
             raise ValueError(f"y 需要 1 列（当前 {y.shape[1]} 列）；请接目标矩阵")
         if x.shape[0] != y.shape[0]:
             raise ValueError(f"行数不一致：x {x.shape[0]} 行，y {y.shape[0]} 行")
-        self.estimator = self.estimator_cls(**self.params)
+        estimator = self.estimator_cls(**self.params)
         try:
-            self.estimator.fit(x, y[:, 0])
+            estimator.fit(x, y[:, 0])
         except (TypeError, ValueError) as exc:
             raise ValueError(f"{self.estimator_cls.__name__} 训练失败：{exc}") from exc
-        return self
+        return SklearnModel(self.estimator_cls, self.params, self.space, estimator)
 
     def predict(self, matrix):
         check_array(matrix)

@@ -170,25 +170,33 @@ class PredictorModel(ABC):
         """输入二维 numpy 数组（``std_1.0@array``），返回与行数等长的预测值。"""
 
 
-class SearchableModel(PredictorModel):
-    """可被参数搜索算法调优的模型。
+class TrainableModel(PredictorModel):
+    """可训练模型的规格：本身是模型，但需要先 ``fit`` 才能用于预测。
 
-    ``search_space()`` 只描述要搜索的参数；没列出来的参数保持 ``get_params()`` 里的
-    基础值。搜索插件（GA / ACO / SA / PSO）只依赖这个协议，不 import 任何具体插件。
+    ``fit`` 必须是**纯的**：不能修改 ``self``，要返回训练好的模型对象；
+    这样同一个模型规格可以被多个 Train 节点/并行分支复用。
     """
 
     @abstractmethod
-    def search_space(self, context=None) -> dict:
-        """返回参数空间；``context`` 可选，含 ``n_features`` / ``n_samples``。"""
+    def fit(self, x, y) -> "PredictorModel":
+        """在 x/y 上训练，返回训练好的模型；不修改 self。"""
+
+
+class SearchableModel(TrainableModel):
+    """可被参数搜索算法调优的模型规格。
+
+    ``with_params`` 不传参数就是复制；传参数就是复制并覆盖指定超参数。
+    原模型规格永远不被修改。
+    """
+
+    @abstractmethod
+    def with_params(self, **params) -> "SearchableModel":
+        """复制一份未训练规格并覆盖参数；``with_params()`` 等价于复制。"""
 
     @abstractmethod
     def get_params(self) -> dict:
         """返回当前基础参数（不含训练状态）。"""
 
     @abstractmethod
-    def clone(self, **params) -> "SearchableModel":
-        """用基础参数 + 覆盖参数造一个未训练副本。"""
-
-    @abstractmethod
-    def fit(self, x, y) -> "SearchableModel":
-        """在 x/y 上训练并返回自己（或新的已训练对象）。"""
+    def search_space(self, context=None) -> dict:
+        """返回参数空间；``context`` 可选，含 ``n_features`` / ``n_samples``。"""

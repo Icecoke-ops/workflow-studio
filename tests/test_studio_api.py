@@ -295,7 +295,7 @@ def main():
             body["ok"] is True
             and body["engine"] == ENGINE_VERSION
             and body["plugins"] == 8
-            and body["components"] == 38,
+            and body["components"] == 39,
             f"健康检查 {body}（engine {ENGINE_VERSION}）",
         )
         check(check_health(body) == body, "health 响应通过 check_health")
@@ -311,7 +311,7 @@ def main():
         )
         check(check_plugins(body) == body, "plugins 响应通过 check_plugins")
         total = sum(len(item["components"]) for item in plugins.values())
-        check(total == 38, f"组件数 {total}")
+        check(total == 39, f"组件数 {total}")
 
         std = plugins["std"]
         check(
@@ -334,21 +334,26 @@ def main():
             f"std 来源 {registry.plugins['std'].source}",
         )
         linear = next(c for c in plugins["ml"]["components"] if c["name"] == "LinearRegression")
-        x_port = linear["input_schema"]["x"]
+        check(
+            linear["input_schema"] == {},
+            f"ml.LinearRegression 不再接收 x/y：{linear['input_schema']}",
+        )
+        train = next(c for c in plugins["ml"]["components"] if c["name"] == "TrainModel")
+        x_port = train["input_schema"]["x"]
         check(
             x_port["types"] == ["std_1.0@array"]
             and x_port["type_labels"] == ["std@array"]
             and x_port["required"] is True
             and x_port["title"] == "特征矩阵",
-            f"ml.LinearRegression.input_schema.x = {x_port}",
+            f"ml.TrainModel.input_schema.x = {x_port}",
         )
-        y_port = linear["input_schema"]["y"]
+        y_port = train["input_schema"]["y"]
         check(
             y_port["types"] == ["std_1.0@array"]
             and y_port["type_labels"] == ["std@array"]
             and y_port["required"] is True
             and y_port["title"] == "目标向量",
-            f"ml.LinearRegression.input_schema.y = {y_port}",
+            f"ml.TrainModel.input_schema.y = {y_port}",
         )
         model_port = linear["output_schema"]["model"]
         check(
@@ -401,8 +406,8 @@ def main():
             f"validate 通过，order={body['order']}",
         )
         check(
-            body["order"] == ["n1", "n2", "n3", "n4", "n5", "n6", "n7"],
-            "拓扑顺序 n1 -> n2 -> n3 -> n4 -> n5 -> n6 -> n7",
+            body["order"] == ["n1", "n4", "n2", "n3", "n8", "n5", "n6", "n7"],
+            "拓扑顺序 n1 -> n4 -> n2 -> n3 -> n8 -> n5 -> n6 -> n7",
         )
         check(check_validate(body) == body, "validate 通过响应通过 check_validate")
 
@@ -425,7 +430,7 @@ def main():
         check_run_resources(body, "run 成功")
         nodes = body["nodes"]
         check(
-            [n["id"] for n in nodes] == ["n1", "n2", "n3", "n4", "n5", "n6", "n7"],
+            [n["id"] for n in nodes] == ["n1", "n4", "n2", "n3", "n8", "n5", "n6", "n7"],
             f"节点顺序 {[n['id'] for n in nodes]}",
         )
         check({n["id"] for n in nodes} == set(body["order"]), "ok=true 时 nodes 覆盖全部 order")
@@ -434,9 +439,10 @@ def main():
             all(isinstance(n["ms"], (int, float)) and n["ms"] >= 0 for n in nodes),
             "每个节点都带毫秒耗时",
         )
-        check(nodes[3]["outputs"]["model"], "n4 输出 model 预览非空")
-        check(nodes[4]["outputs"]["predictions"], "n5 输出 predictions 预览非空")
-        metrics = nodes[5]["outputs"]["metrics"]
+        check(nodes[1]["outputs"]["model"], "n4 输出 model 预览非空")
+        check(nodes[4]["outputs"]["model"], "n8 输出已训练 model 预览非空")
+        check(nodes[5]["outputs"]["predictions"], "n5 输出 predictions 预览非空")
+        metrics = nodes[6]["outputs"]["metrics"]
         match = re.search(r"\br2\s+([0-9.]+)", metrics)
         check(match is not None, "n6 指标表含 r2")
         check(float(match.group(1)) > 0.95, f"r2 = {match.group(1)} > 0.95")
@@ -480,10 +486,11 @@ def main():
         check("n2" in joined and "列不存在" in joined, f"错误信息带节点与原因：{joined}")
         by_id = {n["id"]: n for n in body["nodes"]}
         check(
-            set(by_id) == {"n1", "n2"},
+            set(by_id) == {"n1", "n4", "n2"},
             f"已完成节点 + 失败节点仍在：{sorted(by_id)}",
         )
         check(by_id["n1"]["error"] is None and by_id["n1"]["outputs"]["table"], "n1 结果保留")
+        check(by_id["n4"]["error"] is None, "n4 模型规格结果保留")
         check(by_id["n2"]["error"] is not None, "n2 标记失败原因")
 
         # 7) 环境变量只进子进程：A 带 env，B 不带；父进程环境不被污染
