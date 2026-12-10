@@ -250,7 +250,7 @@ def _load_context(cli_env, hook_path):
     return cli_env, context
 
 
-def _prepare(registry, source, *, cli_env, context, report=None, on_start=None):
+def _prepare(registry, source, *, cli_env, context, on_start=None):
     """prepare 的共用实现；context 让 execute 在准备阶段失败时仍能发 run_end。"""
     if context is not None:
         context.emit(
@@ -261,16 +261,15 @@ def _prepare(registry, source, *, cli_env, context, report=None, on_start=None):
                 "types": len(registry.types),
             },
         )
-    if report is None:
-        if isinstance(source, dict):
-            raw, path = source, ""
-        else:
-            raw, path = load_workflow(source), str(source)
-        if context is not None:
-            raw = context.emit(
-                "workflow_loaded", {"workflow": raw, "path": path}
-            )["workflow"]
-        report = validate(registry, raw)
+    if isinstance(source, dict):
+        raw, path = source, ""
+    else:
+        raw, path = load_workflow(source), str(source)
+    if context is not None:
+        raw = context.emit(
+            "workflow_loaded", {"workflow": raw, "path": path}
+        )["workflow"]
+    report = validate(registry, raw)
     if not report.ok:
         raise ValidationFailed(report)
 
@@ -290,14 +289,13 @@ def _prepare(registry, source, *, cli_env, context, report=None, on_start=None):
     return execution
 
 
-def prepare(registry, source, *, cli_env=None, hook_path=None, report=None):
+def prepare(registry, source, *, cli_env=None, hook_path=None):
     """读/校验 source 并建好全部节点实例，不执行。
 
-    ``source`` 是工作流文件路径或已解析的 flow 对象；``report`` 传入校验过的
-    Report 时跳过读文件与校验。返回的 Execution 由调用方负责 close。
+    ``source`` 是工作流文件路径或已解析的 flow 对象。返回的 Execution 由调用方负责 close。
     """
     cli_env, context = _load_context(cli_env, hook_path)
-    return _prepare(registry, source, cli_env=cli_env, context=context, report=report)
+    return _prepare(registry, source, cli_env=cli_env, context=context)
 
 
 def run_once(execution, *, on_node_done=None):

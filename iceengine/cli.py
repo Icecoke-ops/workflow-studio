@@ -330,7 +330,3 @@ def main(argv=None):
 
     code, payload = _run_report(registry, args, cli_env, hook_path)
     return _finish(code, payload, args.json_out)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

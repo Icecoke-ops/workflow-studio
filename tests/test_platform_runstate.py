@@ -1,7 +1,6 @@
 """方案 A：platform 进程层状态与资源（`GET /api/graphs/<uuid>` 的 `run` 字段）契约测试。
 
-只按契约写（`C:\\Users\\zh\\.orca\\bots\\flow-master\\.tmp\\spec-planA-runstate.md`），
-不按实现写；契约要求的东西缺失就是红，不再把缺失当 SKIP。
+只按契约写（内部方案 A 规范），不按实现写；契约要求的东西缺失就是红，不再把缺失当 SKIP。
 
 覆盖：
 1. `run` 字段形状：键恰好 `{state, started_at, elapsed_ms, pid, cpu_ms, peak_rss_mb, timeout_s}`

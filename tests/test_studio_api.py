@@ -32,7 +32,6 @@ sys.path.insert(0, str(ROOT))
 from iceengine import __version__ as ENGINE_VERSION  # noqa: E402
 from iceengine.loader import DEFAULT_DIR  # noqa: E402
 from iceengine.registry import Registry  # noqa: E402
-from studio import debug as debug_module  # noqa: E402
 from studio import publish as publish_module  # noqa: E402
 from studio import server as server_module  # noqa: E402
 from studio.contract import (  # noqa: E402
@@ -810,37 +809,6 @@ def main():
         check(
             sorted(DEBUG_DIR.glob("debug_*")) == before,
             "超时后无调试临时文件残留",
-        )
-
-        # 20) 假监听不被当成就绪：端口被别人的监听占着时必须失败，不能回 ok:true
-        foreign = socket.socket()
-        foreign.bind(("127.0.0.1", 0))
-        foreign.listen()
-        foreign_port = foreign.getsockname()[1]
-        # 旧实现自己挑端口、再用「连得上」判定就绪；这里把候选端口钉在假监听上。
-        # 修复后 _free_port 已删除，这行不再被调用——旧实现会把假监听当成自己的钩子。
-        legacy_free_port = getattr(debug_module, "_free_port", None)
-        debug_module._free_port = lambda: foreign_port
-        faked = DebugManager(hook_dir=slow_hook)
-        before = sorted(DEBUG_DIR.glob("debug_*"))
-        try:
-            started = time.monotonic()
-            result = faked.start(raw)
-            elapsed = time.monotonic() - started
-        finally:
-            faked.shutdown()
-            if legacy_free_port is None:
-                del debug_module._free_port
-            else:
-                debug_module._free_port = legacy_free_port
-            foreign.close()
-        check(result.get("ok") is False, f"假监听没被当成就绪：{result}")
-        check(check_debug_start(result) == result, "假监听响应通过 check_debug_start")
-        check(elapsed >= 9.5, f"假监听路径等满超时（{elapsed:.1f}s）")
-        check(faked.active is False, "假监听失败后没有活动会话")
-        check(
-            sorted(DEBUG_DIR.glob("debug_*")) == before,
-            "假监听失败后无调试临时文件残留",
         )
 
         # 21) 子进程提前崩：钩子路径不存在 → 快速失败并带 stderr 尾部

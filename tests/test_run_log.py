@@ -413,19 +413,6 @@ def _files(log_dir):
     return sorted(entry.name for entry in directory.iterdir() if entry.is_file())
 
 
-def _records(log_dir):
-    """文件名（去扩展名）-> 记录对象。目录不存在返回空字典。"""
-    directory = Path(log_dir)
-    found = {}
-    if not directory.is_dir():
-        return found
-    for entry in sorted(directory.iterdir()):
-        if not entry.is_file() or entry.suffix != ".json":
-            continue
-        found[entry.stem] = json.loads(entry.read_text(encoding="utf-8"))
-    return found
-
-
 def _terminal_nodes(raw, order):
     """出度为 0 的节点，按拓扑序。直接从连线算，不抄实现的写法。"""
     used = {

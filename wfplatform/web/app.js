@@ -88,29 +88,6 @@ function normalizeRunState(raw) {
 }
 
 /**
- * 运行态 -> 徽标文案与色档（纯函数）。
- * timeout 单独走琥珀色：和 failed 的红分开，让「卡住了」和「算错了」一眼分得开。
- * 认不出的 state 用中性灰并把原值照写出来。
- */
-function runStateInfo(run) {
-  const state = run && typeof run.state === 'string' ? run.state : 'idle'
-  switch (state) {
-    case 'ended':
-      return { label: '成功', tone: 'ok' }
-    case 'failed':
-      return { label: '失败', tone: 'fail' }
-    case 'timeout':
-      return { label: '执行超时', tone: 'timeout' }
-    case 'running':
-      return { label: '正在跑', tone: 'busy' }
-    case 'idle':
-      return { label: '', tone: 'neutral' }
-    default:
-      return { label: state, tone: 'neutral' }
-  }
-}
-
-/**
  * 超时 notice 的最终文案（纯函数）：后端定案 timeout 才说超时，秒数只取 run.timeout_s。
  * 字段缺失 / 坏值就退化成不带括号那句，绝不出现「undefined 秒」「NaN 秒」。
  */
@@ -439,199 +416,6 @@ function flowToGraph(flow) {
   }
 }
 
-// ---- MOCK：运行记录 / 图定义接口未上线时的本地假数据 ---------------------
-// MOCK: 图定义与运行记录；接口上线后删掉或保持默认关闭（?mock-runs=1 / ?mock-flow=1 或 localStorage 同名键）
-
-// ?mock-run=timeout 的合成 run 里 timeout_s 就是这个值（秒）。
-// 要复现「字段缺失」的退化文案：URL 加 ?mock-nos=1，或直接把这里改成 null。
-const MOCK_TIMEOUT_S = 300
-const MOCK_LONG_PREVIEW = (() => {
-  const lines = ['DataFrame shape=(200, 5)', 'columns=[date, x, y, pred, resid]']
-  for (let index = 0; index < 60; index += 1) {
-    lines.push(
-      `${String(index).padStart(3, '0')}  2026-12-0${(index % 9) + 1}  ` +
-        `x=${(index * 1.37).toFixed(3)}  y=${(index * 0.62 + 1.5).toFixed(3)}  ` +
-        `pred=${(index * 0.61 + 1.52).toFixed(3)}  resid=${(0.01 * (index % 7)).toFixed(4)}`,
-    )
-  }
-  lines.push('…（还有 138 行，预览已折叠）')
-  return lines.join('\n')
-})()
-
-const MOCK_FLOW = {
-  name: 'mock-regression_demo',
-  nodes: [
-    {
-      id: 'n1',
-      plugin: 'dataio',
-      component: 'LoadCSV',
-      config: { path: '${workspace}/data.csv' },
-      inputs: {},
-    },
-    {
-      id: 'n2',
-      plugin: 'dataset',
-      component: 'SplitXY',
-      config: { feature: ['x'], target: 'y' },
-      inputs: { data: { from: 'n1', port: 'table' } },
-    },
-    {
-      id: 'n3',
-      plugin: 'dataset',
-      component: 'SplitTable',
-      config: { seed: 42 },
-      inputs: { x: { from: 'n2', port: 'x' }, y: { from: 'n2', port: 'y' } },
-    },
-    {
-      id: 'n4',
-      plugin: 'ml',
-      component: 'GradientBoostingRegressor',
-      config: {},
-      inputs: { x: { from: 'n3', port: 'x_train' }, y: { from: 'n3', port: 'y_train' } },
-    },
-    {
-      id: 'n5',
-      plugin: 'ml',
-      component: 'PredictModel',
-      config: {},
-      inputs: { model: { from: 'n4', port: 'model' }, x: { from: 'n3', port: 'x_test' } },
-    },
-    {
-      id: 'n6',
-      plugin: 'eval',
-      component: 'EvaluateRegression',
-      config: {},
-      inputs: { y_true: { from: 'n3', port: 'y_test' }, y_pred: { from: 'n5', port: 'predictions' } },
-    },
-    {
-      id: 'n7',
-      plugin: 'dataio',
-      component: 'SaveCSV',
-      config: { path: '${workspace}/regression_out.csv' },
-      inputs: { data: { from: 'n6', port: 'metrics' } },
-    },
-  ],
-}
-
-// 新到旧。刻意混进：1 条失败、1 条 v:2、1 条字段缺一半、1 条超长输出、
-// 1 条未知状态、2 条坏行（没有 run_id / 时间解析不了）。
-const MOCK_RUNS = [
-  {
-    v: 1,
-    run_id: '20261204-160500-bb01',
-    status: 'failed',
-    started_at: '2026-12-04T16:05:00.120+08:00',
-    duration_ms: 312.4,
-    label: '数据源路径不存在',
-    source: '<project>/flow.json',
-    input: {
-      env: {
-        workspace: '<path>/20261204-160500-bb01',
-        MODE: 'daily',
-        API_TOKEN: '<redacted>',
-        DB_PASSWORD: '<redacted>',
-      },
-    },
-    output: {},
-    errors: {
-      n1: "FileNotFoundError: [Errno 2] No such file or directory: '<path>/data.csv'",
-    },
-    error: null,
-    truncated: false,
-  },
-  {
-    v: 1,
-    run_id: '20261204-160300-aa02',
-    status: 'ok',
-    started_at: '2026-12-04T16:03:00.004+08:00',
-    duration_ms: 8421.7,
-    label: '日报生成',
-    source: '<project>/flow.json',
-    input: {
-      env: { workspace: '<path>/20261204-160300-aa02', MODE: 'daily' },
-    },
-    output: {
-      n6: { metrics: 'MSE=0.0042  RMSE=0.0648  MAE=0.0512  R²=0.9871  MAPE=3.21%' },
-      n7: { table: 'DataFrame shape=(20, 3), columns=[date, sales, pred]' },
-    },
-    errors: {},
-    error: null,
-    truncated: false,
-  },
-  {
-    v: 2,
-    run_id: '20261204-160100-cc03',
-    status: 'ok',
-    started_at: '2026-12-04T16:01:00.000+08:00',
-    duration_ms: 1200.2,
-    label: '来自更新版本的记录',
-    source: '<home>/proj/flow.json',
-    input: { env: { workspace: '<path>/20261204-160100-cc03' } },
-    output: { n7: { table: 'DataFrame shape=(20, 3), columns=[date, sales, pred]' } },
-    errors: {},
-    error: null,
-    truncated: false,
-    future_field: { 未识别的新字段: true },
-  },
-  {
-    v: 1,
-    run_id: '20261204-155900-aa04',
-    status: 'ok',
-    started_at: '2026-12-04T15:59:00.000+08:00',
-    duration_ms: 6300,
-    label: '超长输出（验证折叠）',
-    source: '<project>/flow.json',
-    input: {
-      env: { workspace: '<path>/20261204-155900-aa04', MODE: 'batch', API_KEY: '<redacted>' },
-    },
-    output: { n7: { table: MOCK_LONG_PREVIEW } },
-    errors: {},
-    error: null,
-    truncated: false,
-  },
-  {
-    v: 1,
-    run_id: '20261204-155700-hk05',
-    status: 'ok',
-    truncated: true,
-  },
-  {
-    v: 1,
-    run_id: '20261204-155500-zz06',
-    status: 'timeout',
-    started_at: '2026-12-04T15:55:00.000+08:00',
-    duration_ms: 300000,
-    label: '未知状态（不假装成功）',
-    input: { env: {} },
-    output: {},
-    errors: {},
-    error: '超过 RUN_TIMEOUT 被中止',
-    truncated: false,
-  },
-  {
-    v: 1,
-    status: 'ok',
-    started_at: '2026-12-04T15:50:00+08:00',
-    duration_ms: 600.1,
-    label: '坏行：没有 run_id',
-    input: {},
-    output: {},
-    errors: {},
-    error: null,
-  },
-  {
-    v: 1,
-    run_id: '20261204-154800-bt07',
-    status: 'ok',
-    started_at: '昨天下午',
-    duration_ms: 400,
-    label: '坏行：时间解析失败',
-    input: {},
-    output: {},
-    errors: {},
-    error: null,
-  },
-]
 // ---- 路由 ---------------------------------------------------------------
 // 一级是图列表（#/ 或无 hash），二级是详情页（#/g/<uuid>）。
 // 进详情用 location.hash（pushState），所以刷新、浏览器后退都停在同一处；
@@ -642,14 +426,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /**
  * hash -> 路由（纯函数）：
- * - ''、'#'、'#/'、'#/graphs' -> 列表
+ * - ''、'#'、'#/' -> 列表
  * - '#/g/<uuid>' -> 详情
  * - 其余 -> invalid（调用方清掉 hash 回落列表）
  */
 function parseHash(hash) {
   const raw = typeof hash === 'string' ? hash : ''
   const text = raw.startsWith('#') ? raw.slice(1) : raw
-  if (!text || text === '/' || text === '/graphs') return { view: 'list', uuid: '' }
+  if (!text || text === '/') return { view: 'list', uuid: '' }
   const match = /^\/g\/([^/]+)\/?$/.exec(text)
   if (match && UUID_RE.test(match[1])) return { view: 'detail', uuid: match[1] }
   return { view: 'invalid', uuid: '', raw: text }
@@ -719,14 +503,6 @@ function boot() {
   const SVG_NS = 'http://www.w3.org/2000/svg'
   const baseTitle = document.title
 
-  const mock = {
-    runs: flagOn('mock-runs'),
-    flow: flagOn('mock-flow'),
-    run: mockRunMode(), // '' = 关；否则 idle|running|ended|failed|timeout
-    nos: flagOn('mock-nos'), // true = 合成的 timeout run 故意不带 timeout_s，用来演示退化文案
-    runT0: Date.now(),
-  }
-
   const state = {
     route: { view: 'list', uuid: '' },
     graphs: [], // GET /api/graphs 的原始条目
@@ -753,113 +529,6 @@ function boot() {
     noticeTone: '',
     noticeText: '',
     noticeTimer: 0,
-  }
-
-  // -- 开关 --------------------------------------------------------------
-  /** `?mock-runs=1` / `?mock-flow=1`，也认 localStorage 同名键；默认关闭。 */
-  function flagOn(name) {
-    try {
-      const value = new URLSearchParams(window.location.search).get(name)
-      if (value === '1' || value === 'true') return true
-      if (value === '0' || value === 'false') return false
-      const stored = window.localStorage.getItem(name)
-      return stored === '1' || stored === 'true'
-    } catch {
-      return false
-    }
-  }
-
-  /**
-   * `?mock-run=running|timeout|failed|ended|idle`，也认 localStorage['wfplatform.mockRun']。
-   * 默认关：认不出的值就当没开，宁可少 mock 不可乱 mock。
-   */
-  function mockRunMode() {
-    let value = ''
-    try {
-      const query = new URLSearchParams(window.location.search).get('mock-run')
-      const stored = window.localStorage.getItem('wfplatform.mockRun')
-      value = query !== null && query !== undefined ? query : stored !== null ? stored : ''
-    } catch {
-      value = ''
-    }
-    const text = String(value || '').trim().toLowerCase()
-    if (text === '1' || text === 'true') return 'running'
-    return RUN_STATES.includes(text) ? text : ''
-  }
-
-  /**
-   * mock 的 run 值（只用于详情页的状态条演示）：running 的 elapsed_ms 跟真实时间走，
-   * 两次 2 秒采样能看出在长大；peak_rss_mb 在 80~90 之间小幅波动（只为演示，真实值一律从接口来）。
-   * timeout 带 timeout_s: MOCK_TIMEOUT_S；加 ?mock-nos=1 则故意不给，验证缺失时退化成不带秒数。
-   */
-  function mockRunPayload() {
-    const elapsed = Date.now() - mock.runT0
-    const started = new Date(mock.runT0).toISOString()
-    switch (mock.run) {
-      case 'running':
-        return {
-          state: 'running',
-          started_at: started,
-          elapsed_ms: 1200 + elapsed,
-          pid: 43210,
-          cpu_ms: 900 + elapsed,
-          peak_rss_mb: Math.round((85 + 5 * Math.sin(elapsed / 1700)) * 10) / 10,
-          timeout_s: null,
-        }
-      case 'timeout':
-        return {
-          state: 'timeout',
-          started_at: started,
-          elapsed_ms: 300000,
-          pid: 43211,
-          cpu_ms: 121340,
-          peak_rss_mb: 512.4,
-          timeout_s: mock.nos ? null : MOCK_TIMEOUT_S,
-        }
-      case 'failed':
-        return {
-          state: 'failed',
-          started_at: started,
-          elapsed_ms: 312.4,
-          pid: 43212,
-          cpu_ms: 240.5,
-          peak_rss_mb: 96.3,
-          timeout_s: null,
-        }
-      case 'ended':
-        return {
-          state: 'ended',
-          started_at: started,
-          elapsed_ms: 8421.7,
-          pid: 43213,
-          cpu_ms: 5120.2,
-          peak_rss_mb: 88.2,
-          timeout_s: null,
-        }
-      default:
-        return {
-          state: 'idle',
-          started_at: null,
-          elapsed_ms: null,
-          pid: null,
-          cpu_ms: null,
-          peak_rss_mb: null,
-          timeout_s: null,
-        }
-    }
-  }
-
-  function renderMockBanner() {
-    const parts = []
-    if (mock.runs) parts.push('运行记录')
-    if (mock.flow) parts.push('图定义')
-    if (mock.run) parts.push(`详情页运行状态（${mock.run}）`)
-    const box = $('mock-banner')
-    box.hidden = parts.length === 0
-    box.textContent = parts.length
-      ? `MOCK 数据：${parts.join(' / ')}来自页面内置假数据，不是真实运行结果。` +
-        '开关：?mock-runs=1 / ?mock-flow=1 / ?mock-run=running|timeout|failed|ended|idle（只影响详情页）'
-      : ''
   }
 
   // -- HTTP --------------------------------------------------------------
@@ -1122,7 +791,7 @@ function boot() {
   /**
    * 列表摘要只从这一个响应里取（后端契约：每条七键全带，没数据给 null）。
    * 缺字段就是缺，显示中性占位「摘要不可用」，绝不逐图补请求；run 在这里归一
-   * （缺失/形状不对 -> idle）。列表不再有任何 mock：真接口就是唯一数据源。
+   * （缺失/形状不对 -> idle）。列表只认真接口，不读任何本地假数据。
    */
   function loadSummaries(list) {
     const next = new Map()
@@ -1156,7 +825,7 @@ function boot() {
       status: typeof raw.status === 'string' ? raw.status : '',
       error: typeof raw.error === 'string' ? raw.error : '',
       last_result: last && typeof last === 'object' && !Array.isArray(last) ? last : null,
-      run: normalizeRunState(mock.run ? mockRunPayload() : raw.run),
+      run: normalizeRunState(raw.run),
     }
   }
 
@@ -1503,12 +1172,6 @@ function boot() {
     state.flows.set(uuid, { status: 'loading', flow: record.flow || null })
     renderPreview(uuid)
 
-    if (mock.flow) {
-      state.flows.set(uuid, { status: 'ready', flow: MOCK_FLOW })
-      renderPreview(uuid)
-      return
-    }
-
     const result = await request(`/api/graphs/${uuid}/flow`)
     if (!result.ok) {
       // 详情已经 200 证明图在：flow.json 缺失只是定义不全，仍是「暂无图定义」，
@@ -1653,12 +1316,7 @@ function boot() {
     state.runs.set(uuid, { ...record, status: 'loading', message: '' })
     renderRuns()
 
-    let page
-    if (mock.runs) {
-      page = mockRunsPage(before)
-    } else {
-      page = await fetchRunsPage(uuid, before)
-    }
+    const page = await fetchRunsPage(uuid, before)
 
     if (state.detail.uuid !== uuid) return
     if (!page.ok) {
@@ -1699,24 +1357,10 @@ function boot() {
     if (body && typeof body === 'object' && !Array.isArray(body) && body.ok === false) {
       return { ok: false, message: String(body.error || '接口返回 ok:false'), gone: false }
     }
-    // 成功体是裸数组；顺带容忍 {runs:[...]} 信封，避免接口先按老形状上线
-    const list = Array.isArray(body) ? body : body && Array.isArray(body.runs) ? body.runs : null
+    // 成功体必须是裸数组；旧信封不认。
+    const list = Array.isArray(body) ? body : null
     if (!list) return { ok: false, message: '接口返回的不是运行记录数组', gone: false }
     return { ok: true, items: list.map(normalizeRunSummary) }
-  }
-
-  function mockRunsPage(before) {
-    const summaries = MOCK_RUNS.map((run) => ({
-      run_id: run.run_id,
-      status: run.status,
-      started_at: run.started_at,
-      duration_ms: run.duration_ms,
-      label: run.label,
-    }))
-    if (!before) return { ok: true, items: summaries.map(normalizeRunSummary) }
-    const index = summaries.findIndex((item) => item.run_id === before)
-    if (index < 0) return { ok: true, items: [] }
-    return { ok: true, items: summaries.slice(index + 1).map(normalizeRunSummary) }
   }
 
   /** 一条摘要的签名：字段没变就不重建那一行（展开状态与 DOM 都原地保留）。 */
@@ -1907,16 +1551,6 @@ function boot() {
 
   async function fetchRunDetail(uuid, runId) {
     const key = detailKey(uuid, runId)
-    if (mock.runs) {
-      const found = MOCK_RUNS.find((run) => run.run_id === runId)
-      state.runDetails.set(
-        key,
-        found ? { status: 'ready', run: normalizeRunRecord(found) } : { status: 'missing', message: '没有这条运行记录' },
-      )
-      renderRunDetailFor(uuid, runId)
-      return
-    }
-
     const result = await request(`/api/graphs/${uuid}/runs/${encodeURIComponent(runId)}`)
     if (!result.ok) {
       state.runDetails.set(
@@ -1928,11 +1562,8 @@ function boot() {
       if (body && typeof body === 'object' && !Array.isArray(body) && body.ok === false) {
         state.runDetails.set(key, { status: 'missing', message: String(body.error || '没有这条运行记录') })
       } else {
-        // 成功体是裸记录对象；顺带容忍 {run:{...}} 信封
-        const raw =
-          body && typeof body === 'object' && !Array.isArray(body) && body.run && typeof body.run === 'object'
-            ? body.run
-            : body
+        // 成功体必须是裸记录对象；旧信封不认。
+        const raw = body
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
           state.runDetails.set(key, { status: 'error', message: '接口返回的不是运行记录对象' })
         } else {
@@ -2233,9 +1864,8 @@ function boot() {
   const ABORT_PROBE_DELAYS = [0, 400, 400]
   const ABORT_PENDING_TEXT = '执行被中止，正在确认原因…'
 
-  /** 读一张图的运行态（已归一）；读不到 / 形状不对返回 null。mock-run 与 refreshDetail 同口径。 */
+  /** 读一张图的运行态（已归一）；读不到 / 形状不对返回 null。 */
   async function probeRunState(uuid) {
-    if (mock.run) return normalizeRunState(mockRunPayload())
     try {
       const body = await api(`/api/graphs/${uuid}`)
       if (!body || typeof body !== 'object' || Array.isArray(body)) return null
@@ -2445,14 +2075,6 @@ function boot() {
     `curl -X POST --data-binary @graph.zip -H "Content-Type: application/zip" ` +
     `${window.location.origin}/api/graphs`
 
-  renderMockBanner()
-  if (mock.runs || mock.flow || mock.run) {
-    console.info('[wfplatform] MOCK 模式：', {
-      'mock-runs': mock.runs,
-      'mock-flow': mock.flow,
-      'mock-run': mock.run || false,
-    })
-  }
   // 1 秒一跳：running 的数字在两次轮询之间也要动，不能卡住
   window.setInterval(tickRuns, 1000)
 

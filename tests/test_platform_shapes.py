@@ -1,7 +1,6 @@
 """运行平台后端侧「形状」契约测试：`/runs` 坏行跳过、`/flow` 的四种形状、图名原样回。
 
-只按契约写（flow-master 的增补口径），不按实现写。已经实现的形状现在就断言，
-**不用 skip 闸门遮住**：只有「整个能力还没开工」才 skip。
+只按契约写，不按实现写：已经实现的形状现在就断言，不设 skip 闸门。
 
 直接运行：python tests/test_platform_shapes.py
 
@@ -265,15 +264,6 @@ def _record(run_id, started_at, **extra):
     return record
 
 
-def _put(record, uuid):
-    directory = _runs_dir(uuid)
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / f"{record['run_id']}.json").write_text(
-        json.dumps(record, ensure_ascii=False), encoding="utf-8"
-    )
-    return directory
-
-
 def _iso(moment):
     return moment.isoformat(timespec="milliseconds")
 
@@ -293,13 +283,7 @@ def _settle(uuid, timeout=90.0):
 # ---------------------------------------------------------------------------
 
 def case_runs_skips_missing_run_id():
-    """记录文件里根本没有 run_id 键：跳过该条、不 500，好记录照回且顺序不乱。
-
-    当前红在 backend 侧（不是断言写错）：a49cd59 的读取器「能 json.loads 就收下」，
-    没有校验 run_id，列表里会出现 ``run_id: null`` 的行（前端行 key 会重复）。
-    flow-master 已把「缺 run_id / started_at 不可解析 → 整条跳过；find() 同样校验、
-    坏文件 404 不是 500」派给 backend，在 flow-scrub 同一支上修。
-    """
+    """记录文件里根本没有 run_id 键：跳过该条、不 500，好记录照回且顺序不乱。"""
     uuid = _submit(_flow("坏行-缺 run_id"))
     _runs_dir(uuid)
     shutil.rmtree(_runs_dir(uuid), ignore_errors=True)
@@ -328,11 +312,7 @@ def case_runs_skips_missing_run_id():
 
 
 def case_runs_skips_bad_started_at():
-    """started_at 不可解析（"昨天下午"）或不是字符串：跳过该条、不 500，排序按剩下的算。
-
-    当前红在 backend 侧：这两个坏值现在被当成正常记录排进列表（顺序还会错）。
-    期望见 flow-master 的增补口径；与上一条同一处修复，等 flow-scrub 那一支。
-    """
+    """started_at 不可解析（"昨天下午"）或不是字符串：跳过该条、不 500，排序按剩下的算。"""
     uuid = _submit(_flow("坏行-坏 started_at"))
     shutil.rmtree(_runs_dir(uuid), ignore_errors=True)
     directory = _runs_dir(uuid)

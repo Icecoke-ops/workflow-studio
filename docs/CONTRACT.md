@@ -475,7 +475,7 @@ def run(workflow, registry, on_node_done=None) -> dict[str, NodeResult]
 ```
 
 - `execute` 是带钩子的完整驱动：装钩子 → `plugins_loaded` → 读 JSON → `workflow_loaded` → 校验 → 合并 env → `env_ready` → `on_start(execution)` → 建实例 → 钩子有 `serve` 就交给它驱动、没有就 `run_all` → `run_end` → `close`。CLI 的 `run` 子命令走这里；`on_start` 让它在**开跑之前**就能打出警告和 `[开始执行]`，失败运行时这行也不能缺。
-- `run` 保留给「手里已经有校验过的 Workflow」的调用方（Studio 现有代码、smoke、测试）：只跑节点、不发前置三个事件，行为与今天逐字节一致。
+- `run` 保留给「手里已经有校验过的 Workflow」的调用方（smoke、测试与嵌入式调用方）：只跑节点、不发前置三个事件，行为与今天逐字节一致。
 
 引擎侧异常：`RunAborted`（钩子回调抛异常，原异常挂 `__cause__`）、`MissingInput`（缺输入，继承 `ExecutionError`）、`HookError`（钩子路径、缺 `install`、未知事件名）、`ValidationFailed`（带 `report`，CLI 靠它逐条还原 `[错误]`）。
 
@@ -533,7 +533,7 @@ WebSocket 服务，Studio 的调试器直连。引擎启动后**不自动跑任�
 {"type":"inspect","data":{"node":"n1","inputs":{"data":"shape=(60, 2)…"},"outputs":{"table":"shape=(60, 2)…"}}}
 ```
 
-`inspect` 是**只读**命令：不执行节点、不改任何状态。`inputs` 按工作流连线从上游已产出的值解析，`outputs` 取该节点已完成的结果；**没有值的端口不出现**（刚连上时两个字典都可能为空，这不是错误）。文本由 `iceengine.preview.detail()` 生成，比 `state` 里的短摘要详细（表格给 shape、列名、dtype、前 20 行与数值列 `describe()`；模型给类型与参数；其余按类型多给几行），**单个端口文本上限 16384 个字符**（与 `preview()` 的 `MAX_CHARS` 同口径，按字符不按字节），超出截断并在末尾注明。未知节点回 `error`（`未知节点：n1`）。
+`inspect` 是**只读**命令：不执行节点、不改任何状态。`inputs` 按工作流连线从上游已产出的值解析，`outputs` 取该节点已完成的结果；**没有值的端口不出现**（刚连上时两个字典都可能为空，这不是错误）。文本由 `iceengine.preview.detail()` 生成，比 `state` 里的短摘要详细（表格给 shape、列名、dtype、前 20 行与数值列 `describe()`；模型给类型与参数；其余按类型多给几行），**单个端口文本上限 16384 个字符**（`DETAIL_MAX_CHARS`，按字符不按字节；与 `preview()` 的 600 字符短摘要不是一个上限），超出截断并在末尾注明。未知节点回 `error`（`未知节点：n1`）。
 
 节点状态**只有 `state` 一条通道**：不再有独立的 `event` 推送（`node_end` 的全部信息——`status`/`duration_ms`/`outputs`/`error`——都在节点级 `state` 里，两套就是漂移的起点）。§9.2 的 `node_end` **引擎事件**照旧，那是给所有钩子用的。
 
@@ -607,7 +607,7 @@ v1 一个钩子、无断点（"继续"就是跑到结束）、调试期间改图
 
 **截断**：单端口预览超 `run_log_max_chars`（默认 600）→ 截断并在末尾加 `…(截断)`，置 `truncated=true`（`preview()` 自身已截到 600，所以这个值只在小到能提前截断时才有行为差异）；整条记录序列化后超 256 KiB → 先把 `output` 的预览正文替换为 `"<过长，已省略>"`（保留端口名），再不行则本条不写并往 stderr 打一行警告。
 
-**脱敏的两个位置**：`input.env` 的密钥类键由**写者**在落盘前脱敏（见上）；**路径脱敏是读取方的事**——落盘文件在本机，可以留绝对路径，但读取方把它吐给 HTTP/界面之前**必须**按 `AGENTS.md` 的红线把宿主机绝对路径换成占位符。**平台侧的占位符词表与替换顺序以 [`docs/skill/references/platform.md`](skill/references/platform.md) 为准；Studio 侧仍以本节为准**——两边词表不完全相同（平台没有 `<project>` / `<python>`，另有 `<graph>` / `<workspace>`），别拿一方的词表去写另一方的测试。
+**脱敏的两个位置**：`input.env` 的密钥类键由**写者**在落盘前脱敏（见上）；**路径脱敏是读取方的事**——落盘文件在本机，可以留绝对路径，但读取方把它吐给 HTTP/界面之前**必须**把宿主机绝对路径换成占位符。**平台侧的占位符词表与替换顺序以 [`docs/skill/references/platform.md`](skill/references/platform.md) 为准；Studio 侧仍以本节为准**——两边词表不完全相同（平台没有 `<project>` / `<python>`，另有 `<graph>` / `<workspace>`），别拿一方的词表去写另一方的测试。
 
 **保留**：写者不管，读取方负责。约定为「保留最近 90 天、且每张图最多 5000 条」——读取方按 `started_at` **删整份文件**，不许重写任何仍在被写入的文件。
 

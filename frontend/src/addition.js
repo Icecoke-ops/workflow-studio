@@ -1,7 +1,7 @@
 /** 顶层 addition（编辑器私有数据）的读写。这个格式的全部知识都放在本文件。 */
 
-export const ADDITION_CLIENT = 'workflow-studio'
-export const ADDITION_VERSION = 1
+const ADDITION_CLIENT = 'workflow-studio'
+const ADDITION_VERSION = 1
 
 const WARNING_FOREIGN = '此文件的附加信息由其他客户端生成'
 const WARNING_VERSION = '此文件的附加信息版本无法识别或高于当前编辑器，已忽略'

@@ -260,19 +260,23 @@ python -m iceengine run --hook hooks/my_log tests/fixtures/regression_demo.flow
 
 八个事件、每个事件的数据形状与可改字段、以及调试钩子的 WebSocket 协议，见 **[docs/CONTRACT.md](docs/CONTRACT.md) 第 9 节**。
 
-两个官方钩子：
+三个官方钩子：
 
 | 钩子 | 用途 |
 |---|---|
 | `hooks/result_file/` | 只注册 `run_end`，把最终结果写成 JSON，`-e hook_result_path=...` |
 | `hooks/http_debug/` | WebSocket 调试服务，Studio 的调试面板直连它，`-e hook_port=... -e hook_port_file=... -e hook_token=...`（`hook_port` 省略或 `0` 由系统分配，实际端口写进 `hook_port_file`） |
+| `hooks/run_log/` | 每次运行写一条记录（JSON），平台默认启用；`-e run_log_dir=...` / `-e run_log_label=...` / `-e run_log_source=...` |
 
 钩子参数一律走 `-e KEY=VALUE`，不占命令行参数。一节只允许一个 `--hook`（多个钩子没法保证输入输出结构一致）。
 
 ## 测试
 
 ```bash
-python tests/run_all.py            # 全量用例（引擎、插件、CLI、Studio、前端）
+python tests/run_all.py            # 全量用例（引擎、插件、CLI、Studio、前端、平台）
+python tests/run_all.py --only iceengine   # 只跑引擎/插件/钩子
+python tests/run_all.py --only studio      # Studio + 前端 + 契约
+python tests/run_all.py --only platform    # 运行平台
 python tests/smoke.py              # 端到端冒烟
 python tests/test_studio_api.py    # Web 后端接口
 ```

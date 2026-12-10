@@ -14,7 +14,6 @@
   --gap-2xl: 16px;
   --gap-3xl: 20px;
   --gap-4xl: 24px;
-  --gap-5xl: 32px;
   --gap-6xl: 40px;
   --gap-7xl: 48px;
 
@@ -31,7 +30,6 @@
   --radius-sm: 5px;
   --radius-md: 6px;
   --radius-lg: 8px;
-  --radius-xl: 10px;
   --radius-pill: 999px;
 
   /* 面 / 线 / 字 */
@@ -187,18 +185,6 @@ code, pre { font-family: var(--font-mono); }
 /* 警示（超时/中止）：用超时那组琥珀语义色，和失败的红色分开 */
 .notice.warn { border-color: var(--color-timeout-border); color: var(--color-timeout-fg); }
 
-/* MOCK 数据横幅：一眼看出这批数据不是真的 */
-.mock-banner {
-  margin: var(--gap-lg) var(--gap-3xl) 0;
-  padding: var(--gap-sm) var(--gap-lg);
-  border: 1px solid var(--color-warn-fg);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  color: var(--color-warn-fg);
-  font-size: var(--font-sm);
-  font-weight: 600;
-}
-
 /* ---- 空状态 -------------------------------------------------------- */
 .empty { color: var(--color-muted); text-align: center; padding: var(--gap-4xl) 0; }
 .empty.small { padding: var(--gap-sm) 0; font-size: var(--font-xs); text-align: left; }
@@ -298,7 +284,6 @@ code, pre { font-family: var(--font-mono); }
   border-color: var(--color-timeout-border);
   color: var(--color-timeout-fg);
 }
-.row-run.is-neutral { background: var(--color-neutral-bg); border-color: var(--color-neutral-border); color: var(--color-neutral-fg); }
 .row-run-text { font-variant-numeric: tabular-nums; }
 
 .row-uuid { margin-left: auto; min-width: 0; }
@@ -351,13 +336,6 @@ code, pre { font-family: var(--font-mono); }
   border-color: var(--color-busy-border);
   color: var(--color-busy-fg);
   animation: pulse 1.2s ease-in-out infinite;
-}
-/* 执行超时：琥珀色 + 1px 虚线边框，和失败的红徽标一眼分得开 */
-.badge-tone-timeout {
-  background: var(--color-timeout-bg);
-  border-style: dashed;
-  border-color: var(--color-timeout-border);
-  color: var(--color-timeout-fg);
 }
 
 @keyframes pulse {
@@ -681,7 +659,7 @@ code, pre { font-family: var(--font-mono); }
   .topbar { padding: var(--gap-md) var(--gap-lg); }
   .stats { flex-basis: 100%; order: 3; }
   .topbar-actions { margin-left: auto; }
-  .notice, .mock-banner { margin: var(--gap-md) var(--gap-lg) 0; }
+  .notice { margin: var(--gap-md) var(--gap-lg) 0; }
   .row { padding: var(--gap-md); }
   .row-uuid { width: 100%; margin-left: 0; }
   .row-uuid .uuid { max-width: 100%; }

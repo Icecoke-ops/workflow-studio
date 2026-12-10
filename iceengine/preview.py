@@ -1,4 +1,4 @@
-"""运行结果的文本摘要，CLI 和 Web 共用。"""
+"""运行结果的文本摘要，CLI 与运行记录共用。"""
 
 from .api import PredictorModel
 
@@ -37,10 +37,7 @@ def detail(value) -> str:
         text = _detail_text(value)
     except Exception:
         text = _safe_repr(value)
-    try:
-        return _truncate_detail(text)
-    except Exception:
-        return "<无法显示>"
+    return _truncate_detail(text)
 
 
 def _safe_repr(value, limit=None):
