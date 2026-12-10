@@ -78,7 +78,9 @@ class OneHotEncode(Component):
                     )
                 generated.add(name)
                 existing.add(name)
-                result[name] = (series == value).astype("int8")
+                # nullable dtype（Int64 / boolean）比较会留下 NA，直接 astype("int8")
+                # 会抛 "cannot convert NA to integer"；空值行按契约保持全 0。
+                result[name] = (series == value).fillna(False).astype("int8")
         if not self.keep_original:
             result = result.drop(columns=self.columns)
         return {"table": result}

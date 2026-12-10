@@ -153,6 +153,17 @@ def case_standard_scale_requires_array():
     )
 
 
+def case_onehot_nullable_keeps_zero():
+    """nullable 整型列含 NA：不能崩，空值行保持全 0。"""
+    frame = pd.DataFrame({"c": pd.Series([1, None, 2], dtype="Int64")})
+    table = invoke(
+        get_registry(), "feature", "OneHotEncode", {"columns": ["c"]}, data=frame
+    )["table"]
+    check(list(table.columns) == ["c_1", "c_2"], f"编码列不对：{list(table.columns)}")
+    check(table["c_1"].tolist() == [1, 0, 0], f"c_1 编码不对：{table['c_1'].tolist()}")
+    check(table["c_2"].tolist() == [0, 0, 1], f"c_2 编码不对：{table['c_2'].tolist()}")
+
+
 CASES = [
     ("OneHotEncode 基本展开且原列被删", case_onehot_basic),
     ("OneHotEncode keep_original 保留原列", case_onehot_keep_original),
@@ -161,6 +172,7 @@ CASES = [
     ("OneHotEncode 编码列名冲突报错", case_onehot_name_conflict),
     ("OneHotEncode columns 重复列名报错", case_onehot_duplicate_columns),
     ("OneHotEncode 缺列报错并给出可用列名", case_onehot_missing_column),
+    ("OneHotEncode nullable 列含 NA 保持全 0", case_onehot_nullable_keeps_zero),
     ("StandardScale 形状不变且均值≈0 标准差≈1", case_standard_scale_mean_std),
     ("StandardScale 输入不是 ndarray 报错", case_standard_scale_requires_array),
 ]
