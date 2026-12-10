@@ -27,11 +27,13 @@ for _entry in (str(ROOT), str(Path(__file__).resolve().parent)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
-from _harness import check, free_port, port_open, run_cases, skip, wait_until, write_zip
+from _harness import check, free_port, port_open, run_cases, wait_until, write_zip
 
 PLATFORM_ROOT = Path(os.environ.get("WF_TEST_PLATFORM_ROOT") or ROOT)
 ABS_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|^\\\\|(?<!:)//|~[\\/])")
 HOST_WORDS = ("Users", "AppData", "\\\\")
+# 仍在下面 case_manifest_routes_have_no_host_paths / /flow 那两条内联断言里用着（旧占位符
+# ``<路径>`` 一旦复活就是脱敏回退），所以常量不删。
 OLD_PLACEHOLDER = "<路径>"
 
 _SERVER = {}
@@ -46,24 +48,15 @@ def _platform_root_on_path():
 
 def _routes_module():
     _platform_root_on_path()
-    try:
-        from wfplatform import routes as routes_mod
-    except ImportError as exc:
-        skip(
-            "等 backend 交付可枚举的路由清单 wfplatform/routes.py（API_ROUTES + match）；"
-            f"现在导入失败：{exc}"
-        )
-    if not hasattr(routes_mod, "API_ROUTES"):
-        skip("等 backend 把路由清单落在 wfplatform/routes.py 的 API_ROUTES（现在没有这个常量）")
+    from wfplatform import routes as routes_mod
+
     return routes_mod
 
 
 def _scrub_paths():
     _platform_root_on_path()
-    try:
-        from wfplatform.redact import scrub_paths
-    except ImportError as exc:
-        skip(f"等 backend 交付统一脱敏模块 wfplatform/redact.py：现在导入失败（{exc}）")
+    from wfplatform.redact import scrub_paths
+
     return scrub_paths
 
 

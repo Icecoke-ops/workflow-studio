@@ -1,7 +1,7 @@
 """方案 A：platform 进程层状态与资源（`GET /api/graphs/<uuid>` 的 `run` 字段）契约测试。
 
 只按契约写（`C:\\Users\\zh\\.orca\\bots\\flow-master\\.tmp\\spec-planA-runstate.md`），
-不按实现写。实现没到位就 SKIP，理由写明在等谁。
+不按实现写；契约要求的东西缺失就是红，不再把缺失当 SKIP。
 
 覆盖：
 1. `run` 字段形状：键恰好 `{state, started_at, elapsed_ms, pid, cpu_ms, peak_rss_mb, timeout_s}`
@@ -43,7 +43,7 @@ for _entry in (str(ROOT), str(Path(__file__).resolve().parent)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
-from _harness import check, free_port, port_open, run_cases, skip, wait_until, write_zip
+from _harness import check, free_port, port_open, run_cases, wait_until, write_zip
 
 PLATFORM_ROOT = Path(os.environ.get("WF_TEST_PLATFORM_ROOT") or ROOT)
 
@@ -56,8 +56,11 @@ STATES = {"idle", "running", "ended", "failed", "timeout"}
 DETAIL_KEYS = {"uuid", "name", "created_at", "status", "error", "last_result"}
 DETAIL_KEY_IN_RUN = "run"
 
-# 红线比对基线：冻结的 main 合并点（run-log 批）。它不在历史里时那条用例走 SKIP。
+# 红线比对区间：方案 A 那一批。6247704 = 它的基线 main 合并点，cc3189a = 它的 merge commit，
+# 两个都已冻结。用固定区间而不是 ``..HEAD``：``hooks/run_log`` 是我们的产品代码，后续批次
+# 合法改它不该触发这条「历史事实」红线。
 BASE_COMMIT = "6247704"
+BATCH_COMMIT = "cc3189a"
 
 _SERVERS = {}
 _PROOFS = {}
@@ -406,18 +409,12 @@ def _run_block(detail):
 
 
 def _require_run_state(name="default"):
-    """实现到位了吗：详情里有 run 且键齐全，否则 SKIP（写明等谁）。"""
+    """拿到一张详情里 run 状态子键齐全的图（缺就由读它的用例直接红）。"""
     if name in _PROOFS:
         return _PROOFS[name]
     uuid = _submit(name, _flow("Echo"))
     detail = _detail(name, uuid)
-    block = detail.get(DETAIL_KEY_IN_RUN)
-    if not isinstance(block, dict):
-        skip(
-            "等 backend 在 wfplatform 实现方案 A：GET /api/graphs/<uuid> 现在没有 run 字段"
-            "（run 状态机、超时区分、pid/cpu_ms/peak_rss_mb 采样都还没落地）；"
-            "run 已存在但缺键不算「没到位」，那种半成品这些用例会红"
-        )
+    _run_block(detail)
     _PROOFS[name] = uuid
     return uuid
 
@@ -735,7 +732,7 @@ def case_timeout_distinct_from_failed():
 
 
 def _timeout_409(name="timeout"):
-    """跑一次超时，把 409 响应缓存下来；没有 code 说明实现还没到位（两条用例一起 SKIP）。"""
+    """跑一次超时，把 409 响应缓存下来；没有 code 说明实现还没到位（两条用例一起变红）。"""
     if "body" in _TIMEOUT_PROOF:
         return _TIMEOUT_PROOF
     _boot(name, run_timeout=1)
@@ -1019,22 +1016,35 @@ def case_flow_structure_unchanged():
 
 
 def case_engine_and_hooks_untouched():
-    """红线：engine/ 与 hooks/ 零改动（与冻结的 main 合并点比，含未提交改动）。"""
-    code, _, err = _git("cat-file", "-e", f"{BASE_COMMIT}^{{commit}}")
-    if code != 0:
-        skip(
-            f"等基线提交 {BASE_COMMIT} 出现在历史里（红线的比对起点是冻结的 main 合并点）；"
-            f"git 说：{err.strip()[:200]}"
+    """红线（历史事实）：方案 A 那一批里 engine/ 与 hooks/ 零改动；未提交的也不许有。
+
+    比的是固定区间 ``6247704..cc3189a``，**不是**「以后谁也不许碰 hooks」——
+    ``hooks/run_log`` 是产品代码，后续批次改它是正常的。
+    """
+    for endpoint in (BASE_COMMIT, BATCH_COMMIT):
+        code, _, err = _git("cat-file", "-e", f"{endpoint}^{{commit}}")
+        check(
+            code == 0,
+            f"区间端点 {endpoint} 必须在历史里（方案 A 的基线与合并点都已冻结）；"
+            f"git 说：{err.strip()[:200]}",
         )
-    code, out, err = _git("diff", "--name-only", f"{BASE_COMMIT}..HEAD")
+    batch = f"{BASE_COMMIT}..{BATCH_COMMIT}"
+    code, out, err = _git("diff", "--name-only", batch)
     check(code == 0, f"git diff 失败：{err.strip()[:300]}")
     changed = [line.strip() for line in out.splitlines() if line.strip()]
     bad = [path for path in changed if path.startswith(("engine/", "hooks/"))]
-    check(not bad, f"引擎与钩子不许改（红线），这些路径出现在 {BASE_COMMIT}..HEAD 里：{bad}")
+    check(
+        not bad,
+        f"方案 A 批次的红线：{batch} 里 engine/ 与 hooks/ 必须零改动（历史事实），"
+        f"实际出现：{bad}",
+    )
     code, out, err = _git("status", "--porcelain", "--", "engine", "hooks")
     check(code == 0, f"git status 失败：{err.strip()[:300]}")
     dirty = [line.strip() for line in out.splitlines() if line.strip()]
-    check(not dirty, f"engine/ 与 hooks/ 也不许有未提交改动（红线）：{dirty}")
+    check(
+        not dirty,
+        f"合并态里 engine/ 与 hooks/ 不许有未提交改动（红线）：{dirty}",
+    )
 
 
 def case_platform_does_not_import_hooks():
