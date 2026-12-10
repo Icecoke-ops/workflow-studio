@@ -2,10 +2,28 @@
 
 import { payloadErrors } from './api.js'
 
-/** 发布按钮能不能点：要有已经保存好的流程图；保存中、发布中也都不行。 */
+/**
+ * 发布按钮能不能点：要有已经保存好的流程图；保存中、发布中都不行。
+ * 发布打包的是磁盘上的文件，所以磁盘被外部改动（或删除）时也不能发——
+ * 否则发出去的是别人改过/已经不存在的版本，和编辑器里看到的不一致。
+ */
 export function canPublishFlow(doc, flags = {}) {
-  const { dirty = false, saving = false, publishing = false } = flags
-  return Boolean(doc && doc.kind === 'flow' && !dirty && !saving && !publishing)
+  const {
+    dirty = false,
+    saving = false,
+    publishing = false,
+    diskChanged = false,
+    diskMissing = false,
+  } = flags
+  return Boolean(
+    doc &&
+      doc.kind === 'flow' &&
+      !dirty &&
+      !saving &&
+      !publishing &&
+      !diskChanged &&
+      !diskMissing,
+  )
 }
 
 /**

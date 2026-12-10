@@ -303,6 +303,45 @@ export function memberLeaves(groups, groupId, trail = [], seen = new Set()) {
   return leaves
 }
 
+/** 组的全部后代 id：叶子组件 + 各级子组自身（不含被查询的组）；带环保护。 */
+function descendantIds(groups, groupId) {
+  const ids = []
+  const seen = new Set([groupId])
+  const visit = (unitId) => {
+    if (seen.has(unitId)) return
+    seen.add(unitId)
+    ids.push(unitId)
+    const group = findGroup(groups, unitId)
+    if (group) for (const memberId of membersOf(group)) visit(memberId)
+  }
+  const group = findGroup(groups, groupId)
+  if (group) for (const memberId of membersOf(group)) visit(memberId)
+  return ids
+}
+
+/**
+ * 折叠组卡片被拖动：按 delta 平移它的全部后代节点——叶子组件与各级组卡片。
+ * frame 节点 id 也在后代里，但它被 reproject 固定在 (0,0)，平移也无害。
+ * 被拖动的组自身不在后代里，卡片位置由画布维护；无后代/位移为 0/组不存在时返回原数组。
+ */
+export function moveGroupLeaves(groups, groupId, nodes, delta) {
+  const dx = Number(delta?.x)
+  const dy = Number(delta?.y)
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return nodes
+  const movingIds = new Set(descendantIds(groups, groupId))
+  if (!movingIds.size) return nodes
+  let moved = false
+  const next = nodes.map((node) => {
+    if (!movingIds.has(node.id) || !node.position) return node
+    const x = node.position.x + dx
+    const y = node.position.y + dy
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return node
+    moved = true
+    return { ...node, position: { x, y } }
+  })
+  return moved ? next : nodes
+}
+
 /** 选区归一：组件节点换成最外层祖先组（没有就是自己），组保持自身；去重。 */
 export function selectionUnits(groups, selectedIds) {
   const units = []

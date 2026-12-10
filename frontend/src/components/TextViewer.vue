@@ -27,15 +27,21 @@ const notice = computed(() => {
   return ''
 })
 
-/** 读一次文件；成功返回 true。 */
+let loadSeq = 0
+
+/** 读一次文件；成功返回 true。切了文件或又有新请求时，旧响应直接丢掉。 */
 async function load() {
+  const target = props.path
+  const mine = ++loadSeq
   try {
-    const data = await fetchFile(props.path)
+    const data = await fetchFile(target)
+    if (mine !== loadSeq || props.path !== target) return false
     if (data.ok === false) throw new Error(payloadErrors(data))
     file.value = data
     error.value = ''
     return true
   } catch (err) {
+    if (mine !== loadSeq || props.path !== target) return false
     file.value = null
     error.value = `读取失败：${err.message}`
     return false

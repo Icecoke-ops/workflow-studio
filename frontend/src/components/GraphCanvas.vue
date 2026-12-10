@@ -18,6 +18,7 @@ const emit = defineEmits([
   'copy',
   'paste',
   'context-menu',
+  'node-drag-stop',
 ])
 
 const {
@@ -130,6 +131,26 @@ function selectOnly(ids) {
   if (picked.length) addSelectedNodes(picked)
 }
 
+// 拖动结束：把起止位移抛给 App。折叠组卡片要按位移平移成员（Vue Flow 只动卡片本身）。
+const dragOrigins = new Map()
+
+function onNodeDragStart({ node }) {
+  if (!node?.position) return
+  dragOrigins.set(node.id, { x: node.position.x, y: node.position.y })
+}
+
+function onNodeDragStop({ node }) {
+  if (!node?.position) return
+  const origin = dragOrigins.get(node.id)
+  dragOrigins.delete(node.id)
+  if (!origin) return
+  emit('node-drag-stop', {
+    id: node.id,
+    delta: { x: node.position.x - origin.x, y: node.position.y - origin.y },
+    position: { x: node.position.x, y: node.position.y },
+  })
+}
+
 defineExpose({ fitView, clearSelection: removeSelectedElements, selectOnly })
 </script>
 
@@ -151,6 +172,8 @@ defineExpose({ fitView, clearSelection: removeSelectedElements, selectOnly })
       :max-zoom="2"
       :delete-key-code="null"
       @connect="emit('connect', $event)"
+      @node-drag-start="onNodeDragStart"
+      @node-drag-stop="onNodeDragStop"
     />
 
     <div v-if="!nodes.length" class="graph-empty">

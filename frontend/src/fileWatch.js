@@ -29,8 +29,9 @@ export function versionFromSave(data) {
 /**
  * 轮询文件在磁盘上的版本，外部改动后弹确认、由 reloadFn 把内容读回来。
  * path 传 getter（当前文档会切换）；reloadFn 成功后调用返回的 markSynced() 记新基线。
+ * confirmDiscard 是手动点"重新加载"时的防丢确认：自动弹窗已经问过，不会再走这里。
  */
-export function useFileSync(path, reloadFn, { canReload } = {}) {
+export function useFileSync(path, reloadFn, { canReload, confirmDiscard } = {}) {
   const changed = ref(false)
   const missing = ref(false)
   const version = ref(null)
@@ -118,8 +119,11 @@ export function useFileSync(path, reloadFn, { canReload } = {}) {
     else void check() // 没有确切版本时立刻问一次，别等满 2 秒
   }
 
-  function reload() {
-    return Promise.resolve(reloadFn())
+  async function reload() {
+    if (disposed || prompting) return false
+    if (confirmDiscard && !(await confirmDiscard())) return false
+    if (disposed) return false
+    return reloadFn()
   }
 
   function stopTimer() {

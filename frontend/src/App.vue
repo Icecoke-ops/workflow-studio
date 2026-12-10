@@ -1,5 +1,5 @@
 <script setup>
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import ActivityBar from './components/ActivityBar.vue'
@@ -30,6 +30,7 @@ import {
   writeFile,
 } from './api'
 import { collectCopy, planPaste } from './clipboard'
+import { draftIssues, draftIssueText } from './configDrafts'
 import { DebugClient } from './debug/client.js'
 import { EMPTY_VIEW, appendLog, applyState, isBusy } from './debug/model.js'
 import { isFlowPath, normalizePath, titleFromPath } from './documents'
@@ -47,6 +48,7 @@ import {
   groupPositions,
   isComponentNode,
   memberLeaves,
+  moveGroupLeaves,
   nextGroupId,
   nodeBoxes,
   pruneGroups,
@@ -93,6 +95,17 @@ const preservedInputs = ref([])
 // 插件清单是否已经回来过（成功或失败都算）：启动瞬间不允许把整张图读成占位节点
 const pluginsReady = ref(false)
 const envDrawerVisible = ref(false)
+
+// ---- 参数表单里未解析成功的 JSON 草稿（按表单实例登记，保存前按节点汇总） ----
+const configDraftEntries = reactive({})
+provide('configDrafts', {
+  report(key, entry) {
+    configDraftEntries[key] = entry
+  },
+  clear(key) {
+    delete configDraftEntries[key]
+  },
+})
 
 // ---- 项目与文档（当前只允许一个文档，结构上按多标签留） ------------------
 const project = ref(null) // { root, name, launcher }
@@ -395,6 +408,24 @@ function renameOne(groupId, title) {
   reproject()
 }
 
+/** 折叠组卡片拖动结束：卡片本身由画布挪，后代节点要按同一位移跟上，展开后才在原处。
+ *  卡片位置有效时无条件写回模型——空组没有后代可平移，不写回的话下次 reproject 会弹回。 */
+function onNodeDragStop({ id, delta, position }) {
+  const group = groups.value.find((item) => item.id === id)
+  if (!group?.collapsed) return
+  const hasPosition = position && Number.isFinite(position.x) && Number.isFinite(position.y)
+  const moved = moveGroupLeaves(groups.value, id, nodes.value, delta)
+  if (moved === nodes.value && !hasPosition) return
+  nodes.value = hasPosition
+    ? moved.map((node) =>
+        node.id === id && node.type === 'group'
+          ? { ...node, position: { x: position.x, y: position.y } }
+          : node,
+      )
+    : moved
+  reproject()
+}
+
 // ---- 右键菜单 ----------------------------------------------------------
 
 let menuSeq = 0
@@ -505,12 +536,14 @@ const missingCount = computed(
   () => nodes.value.filter((node) => node.data && node.data.missing).length,
 )
 
-// 发布打包的是磁盘上的文件：有未保存改动、正在保存或正在发布时都不让点
+// 发布打包的是磁盘上的文件：有未保存改动、磁盘被外部改动/删除、正在保存或正在发布时都不让点
 const canPublish = computed(() =>
   canPublishFlow(activeDoc.value, {
     dirty: dirty.value,
     saving: saving.value,
     publishing: publishing.value,
+    diskChanged: diskChanged.value,
+    diskMissing: diskMissing.value,
   }),
 )
 
@@ -518,6 +551,8 @@ const publishHint = computed(() => {
   const doc = activeDoc.value
   if (!doc || doc.kind !== 'flow') return '先打开一个流程图再发布'
   if (dirty.value) return '当前图有未保存的改动，先保存再发布'
+  if (diskMissing.value) return '磁盘上的文件已被删除，先保存重建再发布'
+  if (diskChanged.value) return '磁盘上的文件已被外部修改，先重新加载或保存覆盖再发布'
   return '把当前图和插件发布到运行平台'
 })
 
@@ -530,7 +565,7 @@ const {
 } = useFileSync(
   () => (activeDoc.value?.kind === 'flow' ? activeDoc.value.path : ''),
   reloadDocument,
-  { canReload: () => !dirty.value },
+  { canReload: () => !dirty.value, confirmDiscard },
 )
 
 function importEnv(raw) {
@@ -653,22 +688,30 @@ async function settleGraph() {
   graphRef.value?.fitView?.({ padding: 0.2 })
 }
 
-/** 读一个 .flow 文件并重建画布；失败只提示、不动画布，返回是否成功。 */
-async function loadFlowFile(path, action) {
+/** 文档加载/重载的请求序号：await 之后只认最新一次，旧响应直接丢。 */
+let documentSeq = 0
+
+/** 读一个 .flow 文件并重建画布；失败只提示、不动画布，返回是否成功。
+ *  stillCurrent 在应用内容前再确认一次：快速切文档时旧响应不能盖到新文档上。 */
+async function loadFlowFile(path, action, stillCurrent = () => true) {
   let file
   try {
     file = await fetchFile(path)
+    if (!stillCurrent()) return false
     if (file.ok === false) throw new Error(payloadErrors(file))
     if (file.kind !== 'text') {
       throw new Error(file.kind === 'too_large' ? '文件太大，无法打开。' : '不是文本文件。')
     }
   } catch (err) {
+    if (!stillCurrent()) return false
     ElMessage.error(`${action}失败：${err.message}`)
     return false
   }
   try {
+    if (!stillCurrent()) return false
     applyWorkflow(JSON.parse(file.text))
   } catch (err) {
+    if (!stillCurrent()) return false
     ElMessage.error(`${action}失败：${err.message}`)
     return false
   }
@@ -677,14 +720,22 @@ async function loadFlowFile(path, action) {
 
 async function openDocument(rawPath) {
   const path = normalizePath(rawPath)
-  if (!path || activeDoc.value?.path === path) return
+  if (!path) return
+  if (activeDoc.value?.path === path) {
+    // 已经停在这份文档上：再点一次表示"就留在这里"，作废还在路上的别的文档加载
+    documentSeq += 1
+    return
+  }
   // 插件还没回来就打开流程图，整张图会先被读成占位节点；宁可让用户等一瞬
   if (isFlowPath(path) && !pluginsReady.value) {
     ElMessage.warning('插件还在加载，请稍候再打开流程图')
     return
   }
+  const mine = ++documentSeq
   if (!(await confirmDiscard())) return
+  if (mine !== documentSeq) return
   await stopDebug()
+  if (mine !== documentSeq) return
 
   if (!isFlowPath(path)) {
     // 非流程图不在这里取内容：TextViewer 自己加载并轮询，binary/too_large 由它提示
@@ -693,7 +744,7 @@ async function openDocument(rawPath) {
     return
   }
 
-  if (!(await loadFlowFile(path, '打开'))) return
+  if (!(await loadFlowFile(path, '打开', () => mine === documentSeq))) return
   // 签名取「载入完成」这一刻：下面还要等两帧，期间画布若被改动不能算进已保存
   const doc = {
     id: path,
@@ -711,23 +762,54 @@ async function openDocument(rawPath) {
 async function reloadDocument() {
   const doc = activeDoc.value
   if (!doc || doc.kind !== 'flow') return
+  const mine = ++documentSeq
   await stopDebug()
-  if (!(await loadFlowFile(doc.path, '重新加载'))) return
+  if (mine !== documentSeq) return
+  if (!(await loadFlowFile(doc.path, '重新加载', () => mine === documentSeq))) return
+  if (activeDoc.value !== doc || mine !== documentSeq) return
   doc.savedSignature = contentSignature.value
   await settleGraph()
-  if (activeDoc.value === doc) markDiskSynced()
+  if (activeDoc.value === doc && mine === documentSeq) markDiskSynced()
 }
 
 async function saveDocument() {
   const doc = activeDoc.value
   if (!doc || doc.kind !== 'flow' || saving.value) return
-  const problem = envError(workflowEnv.value)
-  if (problem) {
-    ElMessage.error(problem)
-    return
-  }
   saving.value = true
   try {
+    // 表单里还没解析成功的 JSON 草稿：写盘等于把用户刚输入的内容丢掉，先拦住
+    const draftProblem = draftIssueText(draftIssues(configDraftEntries))
+    if (draftProblem) {
+      ElMessage.error(draftProblem)
+      return
+    }
+    const problem = envError(workflowEnv.value)
+    if (problem) {
+      ElMessage.error(problem)
+      return
+    }
+    if (diskMissing.value) {
+      try {
+        await ElMessageBox.confirm(
+          '磁盘上的文件已被删除，保存会重新创建它。是否继续？',
+          '文件已不存在',
+          { type: 'warning', confirmButtonText: '重新创建', cancelButtonText: '取消' },
+        )
+      } catch {
+        return
+      }
+    } else if (diskChanged.value) {
+      try {
+        await ElMessageBox.confirm(
+          '磁盘上的文件已被外部修改，保存会用编辑器里的内容覆盖它。是否继续？',
+          '文件已被外部修改',
+          { type: 'warning', confirmButtonText: '覆盖', cancelButtonText: '取消' },
+        )
+      } catch {
+        return
+      }
+    }
+    if (activeDoc.value !== doc) return
     // 签名和正文取同一份快照：await 期间用户再拖节点/改配置，那些改动没写进文件，不能标成已保存
     const workflow = buildWorkflow()
     const signature = JSON.stringify(workflow)
@@ -1217,6 +1299,7 @@ onBeforeUnmount(() => {
           @drop-component="addNode"
           @remove-edges="onEdgesRemoved"
           @selection-change="onSelectionChange"
+          @node-drag-stop="onNodeDragStop"
           @copy="copySelection"
           @paste="pasteClipboard"
           @context-menu="onCanvasContextMenu"

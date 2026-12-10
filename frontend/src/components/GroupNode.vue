@@ -172,6 +172,8 @@ function portTip(port) {
             :header="false"
             :schema="row.node.data.config_schema"
             :config="row.node.data.config"
+            :owner-id="row.nodeId"
+            :owner-title="row.title"
             @pointerdown.stop
           />
         </div>

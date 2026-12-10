@@ -1,11 +1,14 @@
 <script setup>
-import { computed, reactive, watch } from 'vue'
+import { computed, getCurrentInstance, inject, onBeforeUnmount, reactive, watch } from 'vue'
 
 const props = defineProps({
   schema: { type: Object, default: () => ({}) },
   config: { type: Object, required: true },
   // false = 由调用方自己出标题行：不出「参数（N）」折叠条，也不画分隔线
   header: { type: Boolean, default: true },
+  // 保存闸门要指名道姓：这块表单属于哪个节点、标题是什么
+  ownerId: { type: String, default: '' },
+  ownerTitle: { type: String, default: '' },
 })
 
 const open = defineModel('open', { type: Boolean, default: true })
@@ -18,6 +21,31 @@ const fields = computed(() => Object.entries(props.schema || {}))
 
 const jsonDrafts = reactive({})
 const jsonErrors = reactive({})
+
+// 同一节点可能同时挂两块表单（折叠卡片里的成员 + 隐藏的组件卡片），
+// 所以按表单实例登记，避免互相覆盖；保存时再按节点 id 汇总。
+const drafts = inject('configDrafts', null)
+const draftKey = getCurrentInstance()?.uid ?? 0
+
+function reportDrafts() {
+  if (!drafts) return
+  const fields = Object.entries(jsonErrors).map(([name, message]) => ({
+    name,
+    label: props.schema?.[name]?.title || name,
+    message: String(message),
+  }))
+  if (fields.length) {
+    drafts.report(draftKey, {
+      nodeId: props.ownerId,
+      nodeTitle: props.ownerTitle,
+      fields,
+    })
+  } else {
+    drafts.clear(draftKey)
+  }
+}
+
+onBeforeUnmount(() => drafts?.clear(draftKey))
 
 function toJsonText(value) {
   if (value === undefined) return ''
@@ -60,6 +88,7 @@ function resetDrafts() {
       jsonDrafts[name] = toJsonText(props.config?.[name])
     }
   }
+  reportDrafts()
 }
 
 watch(() => [props.schema, props.config], resetDrafts, { immediate: true })
@@ -78,6 +107,7 @@ function onJsonInput(name, text, spec) {
   if (!trimmed) {
     delete props.config[name]
     delete jsonErrors[name]
+    reportDrafts()
     return
   }
   try {
@@ -91,6 +121,7 @@ function onJsonInput(name, text, spec) {
   } catch (err) {
     jsonErrors[name] = err.message
   }
+  reportDrafts()
 }
 </script>
 

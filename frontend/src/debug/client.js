@@ -21,7 +21,6 @@ export class DebugClient {
 
     return new Promise((resolve, reject) => {
       let settled = false
-      let failed = false
       let socket
       try {
         socket = new WebSocket(url)
@@ -37,7 +36,8 @@ export class DebugClient {
       }
 
       socket.onerror = () => {
-        failed = true
+        // 已连接：清理和通知统一走 onclose，这里不能把连接标成"失败"，
+        // 否则钩子进程异常退出时的 onClose 会被吞掉。
         if (settled) return
         settled = true
         this.socket = null
@@ -55,8 +55,8 @@ export class DebugClient {
           reject(new Error('调试连接在建立前被关闭'))
           return
         }
-        // 主动 close() 或连接本身出错时不通知；钩子自己退出必须让上层知道
-        if (failed || this.intentionalClose) return
+        // 主动 close() 不通知；钩子自己退出必须让上层知道
+        if (this.intentionalClose) return
         this.handlers.onClose?.({ code: event.code, reason: event.reason })
       }
     })

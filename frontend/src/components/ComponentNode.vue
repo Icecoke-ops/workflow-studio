@@ -166,7 +166,13 @@ function onTitleClick(event) {
         @pointerdown.stop
         @wheel.stop
       >
-        <ConfigForm :header="false" :schema="data.config_schema" :config="data.config" />
+        <ConfigForm
+          :header="false"
+          :schema="data.config_schema"
+          :config="data.config"
+          :owner-id="id"
+          :owner-title="data.title"
+        />
       </div>
     </div>
 

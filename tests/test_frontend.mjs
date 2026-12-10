@@ -17,6 +17,7 @@ import {
   projectGraph,
   frameItems,
   memberLeaves,
+  moveGroupLeaves,
   selectionUnits,
   commonParent,
   canGroup,
@@ -43,6 +44,7 @@ import {
   newFlowText,
 } from '../frontend/src/documents.js'
 import { normalizeProject } from '../frontend/src/project.js'
+import { draftIssues, draftIssueText } from '../frontend/src/configDrafts.js'
 import {
   sameVersion,
   versionFromStat,
@@ -1369,6 +1371,76 @@ addCase('memberLeaves 面包屑与叶子 nodeId', () => {
     'memberLeaves',
   )
 })
+
+addCase('moveGroupLeaves 按 delta 平移全部后代：叶子与各级组卡片', () => {
+  const groups = [
+    { ...grp('g1', ['n1', 'g2']), collapsed: true },
+    { ...grp('g2', ['n2', 'g3']), title: '内层' },
+    { ...grp('g3', ['n3']), title: '更深', collapsed: true },
+  ]
+  const nodes = [
+    compNode('n1', { x: 10, y: 20 }),
+    compNode('n2', { x: 100, y: 200 }),
+    compNode('n3', { x: -5, y: 7 }),
+    compNode('n9', { x: 900, y: 900 }),
+    cardNode('g2', { x: 50, y: 60 }),
+    cardNode('g3', { x: 70, y: 80 }),
+  ]
+  const snapshot = JSON.parse(JSON.stringify(nodes))
+  const next = moveGroupLeaves(groups, 'g1', nodes, { x: 12, y: -8 })
+  assertDeepEqual(next[0].position, { x: 22, y: 12 }, '直接成员应平移')
+  assertDeepEqual(next[1].position, { x: 112, y: 192 }, '内层组里的叶子应平移')
+  assertDeepEqual(next[2].position, { x: 7, y: -1 }, '更深层叶子应平移')
+  assertDeepEqual(next[3].position, { x: 900, y: 900 }, '组外节点不能动')
+  assertDeepEqual(next[4].position, { x: 62, y: 52 }, '内层展开组卡片应平移')
+  assertDeepEqual(next[5].position, { x: 82, y: 72 }, '内层折叠子组卡片应平移')
+  assertDeepEqual(nodes, snapshot, '入参数组不能被修改')
+  check(next !== nodes, '有后代时应返回新数组')
+  check(next[0] !== nodes[0], '被移动的节点应是新对象')
+  check(next[3] === nodes[3], '没动的节点应复用原对象')
+})
+
+addCase('moveGroupLeaves 不重复位移被拖动的组自身卡片', () => {
+  const groups = [
+    { ...grp('g1', ['n1', 'g2']), collapsed: true },
+    { ...grp('g2', ['n2']), collapsed: true },
+  ]
+  const nodes = [
+    compNode('n1', { x: 0, y: 0 }),
+    cardNode('g1', { x: 40, y: 50 }),
+    cardNode('g2', { x: 10, y: 10 }),
+  ]
+  const next = moveGroupLeaves(groups, 'g1', nodes, { x: 3, y: 4 })
+  assertDeepEqual(next[1].position, { x: 40, y: 50 }, '被拖动的组卡片由画布维护，helper 不碰')
+  check(next[1] === nodes[1], '自身卡片应复用原对象')
+  assertDeepEqual(next[2].position, { x: 13, y: 14 }, '子组卡片照常位移')
+})
+
+addCase('moveGroupLeaves delta 为 0 / 目标不存在时原样返回', () => {
+  const groups = [grp('g1', ['n1']), grp('g2', ['n2'])]
+  const nodes = [compNode('n1', { x: 1, y: 2 }), compNode('n2', { x: 3, y: 4 })]
+  check(moveGroupLeaves(groups, 'g1', nodes, { x: 0, y: 0 }) === nodes, '零位移应返回原数组')
+  check(moveGroupLeaves(groups, 'g9', nodes, { x: 5, y: 5 }) === nodes, '目标不存在应返回原数组')
+  check(moveGroupLeaves(groups, 'g1', nodes, null) === nodes, '缺 delta 应返回原数组')
+  check(moveGroupLeaves(groups, 'g1', nodes, { x: NaN, y: 5 }) === nodes, '非有限位移应返回原数组')
+  const empty = [grp('g3', [])]
+  check(moveGroupLeaves(empty, 'g3', nodes, { x: 5, y: 5 }) === nodes, '没有叶子的组应返回原数组')
+  assertDeepEqual(
+    nodes.map((node) => node.position),
+    [{ x: 1, y: 2 }, { x: 3, y: 4 }],
+    '原数组不能被改动',
+  )
+})
+
+addCase('moveGroupLeaves 缺坐标的节点跳过且不改动', () => {
+  const groups = [grp('g1', ['n1', 'n2'])]
+  const nodes = [{ id: 'n1', type: 'comp' }, compNode('n2', { x: 1, y: 2 })]
+  check(moveGroupLeaves(groups, 'g1', [nodes[0]], { x: 5, y: 5 })[0] === nodes[0], '缺 position 的节点不能动')
+  const next = moveGroupLeaves(groups, 'g1', nodes, { x: 5, y: 5 })
+  check(next[0] === nodes[0], '缺 position 的节点应复用原对象')
+  assertDeepEqual(next[1].position, { x: 6, y: 7 }, '有坐标的叶子照常平移')
+})
+
 
 addCase('selectionUnits 节点归一到最外层组并去重', () => {
   const groups = [grp('g1', ['n1', 'g2']), grp('g2', ['n2'])]
@@ -2804,6 +2876,70 @@ addCase('canPublishFlow：没有图 / 非流程图 / 有未保存改动都不能
   check(!canPublishFlow({ kind: 'flow' }, { publishing: true }), '发布中不能重复发')
 })
 
+addCase('canPublishFlow：磁盘被外部改动或删除时不能发', () => {
+  const doc = { kind: 'flow' }
+  check(canPublishFlow(doc, { diskChanged: true }) === false, '磁盘被外部改动不能发布')
+  check(canPublishFlow(doc, { diskMissing: true }) === false, '磁盘文件已被删除不能发布')
+  check(
+    canPublishFlow(doc, { diskChanged: true, diskMissing: true }) === false,
+    '两个磁盘标记同时存在也不能发布',
+  )
+  check(canPublishFlow(doc, { diskChanged: false, diskMissing: false }) === true, '没有磁盘问题时照常可发')
+  check(canPublishFlow(doc, { dirty: false, saving: false, publishing: false }) === true, '显式 false 不误伤')
+})
+
+addCase('configDrafts 汇总多个节点的非法 JSON 草稿', () => {
+  const entries = {
+    1: {
+      nodeId: 'n1',
+      nodeTitle: '载入数据',
+      fields: [{ name: 'path', label: '路径', message: 'Unexpected token }' }],
+    },
+    2: { nodeId: 'n2', nodeTitle: '分组', fields: [] },
+    3: {
+      nodeId: 'n3',
+      nodeTitle: '训练',
+      fields: [
+        { name: 'params', label: '参数', message: '需要 JSON 数组' },
+        { name: 'opts', label: '选项', message: 'Unexpected end' },
+      ],
+    },
+  }
+  const issues = draftIssues(entries)
+  check(issues.length === 3, `应汇总三处：${JSON.stringify(issues)}`)
+  assertDeepEqual(
+    issues.map((issue) => [issue.nodeId, issue.fieldLabel]),
+    [
+      ['n1', '路径'],
+      ['n3', '参数'],
+      ['n3', '选项'],
+    ],
+    '应按登记顺序列出节点与参数',
+  )
+  const text = draftIssueText(issues)
+  check(text.startsWith('节点「载入数据」的参数「路径」不是合法 JSON'), `文案不对：${text}`)
+  check(text.includes('共 3 处'), `多处时应带总数：${text}`)
+  check(text.includes('Unexpected token }'), `应带上原因：${text}`)
+})
+
+addCase('configDrafts 没有非法草稿时给空串', () => {
+  check(draftIssueText(draftIssues({})) === '', '空登记表应返回空串')
+  check(draftIssueText(draftIssues(null)) === '', 'null 也应返回空串')
+  check(draftIssueText([]) === '', '空列表应返回空串')
+  const clean = { 1: { nodeId: 'n1', nodeTitle: 'A', fields: [] } }
+  check(draftIssues(clean).length === 0, 'fields 为空不应产生问题')
+  check(draftIssueText(draftIssues(clean)) === '', '全部合法时不应阻断')
+})
+
+addCase('configDrafts 单条文案带节点/参数名', () => {
+  const issues = draftIssues({
+    7: { nodeId: 'n7', nodeTitle: '清理', fields: [{ name: 'rules' }] },
+  })
+  const text = draftIssueText(issues)
+  check(text === '节点「清理」的参数「rules」不是合法 JSON', `单条文案不对：${text}`)
+})
+
+
 addCase('App.vue 接入发布：按钮、加载态、禁用条件与提示条', () => {
   const source = readFileSync(new URL('../frontend/src/App.vue', import.meta.url), 'utf8')
   const at = source.indexOf('@click="doPublish"')
@@ -3364,6 +3500,24 @@ if (debugClient) {
       { code: 1000, reason: 'closed' },
       'onClose 应带 {code, reason}',
     )
+  })
+
+  addCase('debug.client 已连接后 error 再 close：清理并通知一次', async () => {
+    const closes = []
+    FakeWebSocket.instances.length = 0
+    const client = new debugClient.DebugClient({
+      port: 8801,
+      token: 'tok',
+      handlers: { onClose: (event) => closes.push(event) },
+    })
+    const socket = await connectDebugClient(client)
+    // 已 open 之后钩子进程异常：先 error 再 close，不能被当成"连接失败"吞掉
+    socket.fail()
+    socket.close()
+    check(closes.length === 1, `已连接后的异常关闭应通知一次，实际 ${closes.length}`)
+    assertDeepEqual(closes[0], { code: 1000, reason: 'closed' }, '应把关闭信息传给上层')
+    check(client.socket === null, '关闭后应清掉 socket')
+    check(client.send({ cmd: 'state' }) === false, '关闭后 send 应返回 false')
   })
 
   addCase('debug.client 未连接时 send 返回 false 且不抛', () => {
