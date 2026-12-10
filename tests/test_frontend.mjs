@@ -607,6 +607,137 @@ addCase('planImport 缺组件时生成占位节点并进 missing', async () => {
   )
 })
 
+/** 一张含"组件缺失"节点的图：n2 缺失，n1→n2、n2→n3 两条边都画不出来。 */
+function missingComponentFlow() {
+  return {
+    name: 'missing-roundtrip',
+    nodes: [
+      {
+        id: 'n1',
+        plugin: 'dataio',
+        component: 'LoadCSV',
+        config: { path: 'd.csv' },
+        inputs: {},
+      },
+      {
+        id: 'n2',
+        plugin: 'ghost',
+        component: 'Nope',
+        config: { mode: 'deep', opts: { a: 1 } },
+        inputs: { data: { from: 'n1', port: 'table' } },
+      },
+      {
+        id: 'n3',
+        plugin: 'ml',
+        component: 'PredictModel',
+        config: {},
+        inputs: { model: { from: 'n2', port: 'model' } },
+      },
+    ],
+  }
+}
+
+addCase('planImport 缺组件保留 config 与两端连线', async () => {
+  const { planImport } = await loadImport()
+  const plan = planImport(
+    missingComponentFlow(),
+    layoutOptions([loadCsvEntry(), predictEntry()]),
+  )
+  const ghost = plan.nodes.find((node) => node.id === 'n2')
+  check(ghost.data.missing === true, '占位节点应标 missing')
+  assertDeepEqual(
+    ghost.data.config,
+    { mode: 'deep', opts: { a: 1 } },
+    '占位节点必须保留原 config',
+  )
+  assertDeepEqual(
+    plan.preservedInputs,
+    [
+      { target: 'n2', port: 'data', from: 'n1', fromPort: 'table' },
+      { target: 'n3', port: 'model', from: 'n2', fromPort: 'model' },
+    ],
+    'preservedInputs',
+  )
+  check(
+    plan.skipped.length === 0,
+    `缺组件不是坏边，不能记 skipped：${JSON.stringify(plan.skipped)}`,
+  )
+})
+
+addCase('buildWorkflow 缺失组件往返无损', async () => {
+  const { planImport } = await loadImport()
+  const plan = planImport(
+    missingComponentFlow(),
+    layoutOptions([loadCsvEntry(), predictEntry()]),
+  )
+  const workflow = buildWorkflow({
+    name: plan.name,
+    nodes: plan.nodes,
+    edges: plan.edges,
+    envRows: [],
+    addition: null,
+    groups: [],
+    preservedInputs: plan.preservedInputs,
+  })
+  const byId = Object.fromEntries(workflow.nodes.map((node) => [node.id, node]))
+  check(workflow.nodes.length === 3, `三个节点都要导出：${workflow.nodes.length}`)
+  assertDeepEqual(
+    byId.n2.config,
+    { mode: 'deep', opts: { a: 1 } },
+    '缺失节点的 config 必须原样写回',
+  )
+  assertDeepEqual(
+    byId.n2.inputs,
+    { data: { from: 'n1', port: 'table' } },
+    '指向缺失节点的连线必须写回',
+  )
+  assertDeepEqual(
+    byId.n3.inputs,
+    { model: { from: 'n2', port: 'model' } },
+    '来自缺失节点的连线必须写回',
+  )
+})
+
+addCase('buildWorkflow 删掉缺失节点后不留悬挂连线', async () => {
+  const { planImport } = await loadImport()
+  const plan = planImport(
+    missingComponentFlow(),
+    layoutOptions([loadCsvEntry(), predictEntry()]),
+  )
+  const workflow = buildWorkflow({
+    name: plan.name,
+    nodes: plan.nodes.filter((node) => node.id !== 'n2'),
+    edges: plan.edges,
+    envRows: [],
+    addition: null,
+    groups: [],
+    preservedInputs: plan.preservedInputs,
+  })
+  const kept = workflow.nodes.find((node) => node.id === 'n3')
+  assertDeepEqual(kept.inputs, {}, '两端不全的保留连线必须丢弃')
+  check(
+    !workflow.nodes.some((node) => node.id === 'n2'),
+    '被删的缺失节点不应重新出现',
+  )
+})
+
+addCase('buildWorkflow 真实边优先于保留连线', () => {
+  const workflow = buildWorkflow({
+    name: 'priority',
+    nodes: [makeNode('n1', 'dataio', 'LoadCSV'), makeNode('n2', 'ghost', 'Nope')],
+    edges: [{ source: 'n1', target: 'n2', sourceHandle: 'table', targetHandle: 'data' }],
+    envRows: [],
+    addition: null,
+    groups: [],
+    preservedInputs: [{ target: 'n2', port: 'data', from: 'n1', fromPort: 'old' }],
+  })
+  assertDeepEqual(
+    workflow.nodes.find((node) => node.id === 'n2').inputs,
+    { data: { from: 'n1', port: 'table' } },
+    '同一端口应保留真实边',
+  )
+})
+
 addCase('planImport 坏边不生成连线', async () => {
   const { planImport } = await loadImport()
   const plan = planImport(

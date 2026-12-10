@@ -55,14 +55,14 @@ export function buildNodeData(component, config, { typeDescs = {}, typeColors = 
   }
 }
 
-/** 插件里缺失组件的占位节点 data。 */
-export function missingNodeData(plugin, component) {
+/** 插件里缺失组件的占位节点 data；config 原样留着，导出时不能替用户清空。 */
+export function missingNodeData(plugin, component, config) {
   return {
     plugin,
     component,
     title: `${plugin}.${component}`,
     desc: '当前插件集合里没有这个组件',
-    config: {},
+    config: config && typeof config === 'object' ? { ...config } : {},
     config_schema: {},
     descOpen: false,
     paramsOpen: true,
@@ -169,7 +169,7 @@ export function planImport(raw, { componentFor, typeDescs = {}, typeColors = {} 
         id: item.id,
         type: 'comp',
         position,
-        data: missingNodeData(item.plugin, item.component),
+        data: missingNodeData(item.plugin, item.component, item.config),
       })
       continue
     }
@@ -195,6 +195,9 @@ export function planImport(raw, { componentFor, typeDescs = {}, typeColors = {} 
   const nodeById = new Map(created.map((node) => [node.id, node]))
   const inputsTaken = new Set()
   const edges = []
+  // 组件缺失的节点没有端口信息：连线画不出来，但删掉就是替用户改文件。
+  // 这类连线收进 preservedInputs，导出时只要两端还在就原样写回。
+  const preservedInputs = []
   for (const item of items) {
     const targetNode = nodeById.get(item.id)
     if (!targetNode || !item.inputs || typeof item.inputs !== 'object') continue
@@ -204,6 +207,19 @@ export function planImport(raw, { componentFor, typeDescs = {}, typeColors = {} 
       const sourceNode = nodeById.get(link.from)
       if (!sourceNode) {
         skipped.push(`${item.id}.${port}: 来源节点 ${link.from} 不存在`)
+        continue
+      }
+      if (targetNode.data.missing || sourceNode.data.missing) {
+        if (!port) {
+          skipped.push(`${item.id}: 输入端口名不能为空`)
+          continue
+        }
+        preservedInputs.push({
+          target: item.id,
+          port,
+          from: link.from,
+          fromPort: link.port,
+        })
         continue
       }
       if (!targetNode.data.inPorts.some((entry) => entry.name === port)) {
@@ -233,6 +249,7 @@ export function planImport(raw, { componentFor, typeDescs = {}, typeColors = {} 
     nodes: created,
     edges,
     groups,
+    preservedInputs,
     droppedGroups: additionInfo.droppedGroups,
     prunedGroups,
     trimmedMembers,

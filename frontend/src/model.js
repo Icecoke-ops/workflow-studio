@@ -30,7 +30,15 @@ export function defaultsFor(schema) {
  * addition 是 readAddition(raw) 的结果（或 null），原样交给 buildAddition；
  * groups 是 groups.js 序列化后的条目，不传时沿用导入时读到的那份。
  */
-export function buildWorkflow({ name, nodes, edges, envRows, addition, groups }) {
+export function buildWorkflow({
+  name,
+  nodes,
+  edges,
+  envRows,
+  addition,
+  groups,
+  preservedInputs = [],
+}) {
   const componentNodes = nodes.filter(isComponentNode)
   const inputsByTarget = new Map()
   for (const edge of edges) {
@@ -40,6 +48,19 @@ export function buildWorkflow({ name, nodes, edges, envRows, addition, groups })
       from: edge.source,
       port: edge.sourceHandle,
     }
+  }
+
+  // 缺失组件画不出来的连线：两端都还在才写回；真实边占用的端口优先。
+  const exported = new Set(componentNodes.map((node) => node.id))
+  for (const link of preservedInputs) {
+    if (!link || typeof link !== 'object') continue
+    if (!exported.has(link.target) || !exported.has(link.from)) continue
+    if (typeof link.port !== 'string' || !link.port) continue
+    if (typeof link.fromPort !== 'string' || !link.fromPort) continue
+    if (!inputsByTarget.has(link.target)) inputsByTarget.set(link.target, {})
+    const inputs = inputsByTarget.get(link.target)
+    if (inputs[link.port]) continue
+    inputs[link.port] = { from: link.from, port: link.fromPort }
   }
 
   const workflow = attachEnv(

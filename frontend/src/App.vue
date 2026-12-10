@@ -88,6 +88,10 @@ const debugBusy = computed(() => isBusy(debugView.value.phase))
 const workflowName = ref('未命名工作流')
 const workflowEnv = ref([])
 const additionState = ref(null)
+// 缺失组件画不出来的连线：导入时记下，导出时两端还在就原样写回
+const preservedInputs = ref([])
+// 插件清单是否已经回来过（成功或失败都算）：启动瞬间不允许把整张图读成占位节点
+const pluginsReady = ref(false)
 const envDrawerVisible = ref(false)
 
 // ---- 项目与文档（当前只允许一个文档，结构上按多标签留） ------------------
@@ -466,7 +470,7 @@ function pasteClipboard() {
             typeDescs: typeDescs.value,
             typeColors: typeColors.value,
           })
-        : missingNodeData(item.plugin, item.component),
+        : missingNodeData(item.plugin, item.component, item.config),
     }
   })
   nodes.value = [...nodes.value, ...created]
@@ -485,6 +489,7 @@ function buildWorkflow() {
     envRows: workflowEnv.value,
     addition: additionState.value,
     groups: serializeGroups(pruneGroups(groups.value, nodes.value), groupPositions(nodes.value)),
+    preservedInputs: preservedInputs.value,
   })
 }
 
@@ -494,6 +499,11 @@ const dirty = computed(() => {
   const doc = activeDoc.value
   return Boolean(doc && doc.kind === 'flow' && doc.savedSignature !== contentSignature.value)
 })
+
+// 仍有多少节点是"组件没加载"的占位：保存时要说明这些节点的参数/连线按原样保留
+const missingCount = computed(
+  () => nodes.value.filter((node) => node.data && node.data.missing).length,
+)
 
 // 发布打包的是磁盘上的文件：有未保存改动、正在保存或正在发布时都不让点
 const canPublish = computed(() =>
@@ -549,6 +559,7 @@ function applyWorkflow(raw) {
   workflowName.value = plan.name
   importEnv(raw)
   additionState.value = addition
+  preservedInputs.value = plan.preservedInputs || []
   groups.value = plan.groups
   nodes.value = plan.nodes
   edges.value = plan.edges
@@ -667,6 +678,11 @@ async function loadFlowFile(path, action) {
 async function openDocument(rawPath) {
   const path = normalizePath(rawPath)
   if (!path || activeDoc.value?.path === path) return
+  // 插件还没回来就打开流程图，整张图会先被读成占位节点；宁可让用户等一瞬
+  if (isFlowPath(path) && !pluginsReady.value) {
+    ElMessage.warning('插件还在加载，请稍候再打开流程图')
+    return
+  }
   if (!(await confirmDiscard())) return
   await stopDebug()
 
@@ -720,7 +736,11 @@ async function saveDocument() {
     doc.savedSignature = signature
     // 保存期间可能已经切走文档：版本基线只回填给还在前台的那一份，别记到别人头上
     if (activeDoc.value === doc) markDiskSynced(versionFromSave(data))
-    ElMessage.success(`已保存 ${doc.title}`)
+    ElMessage.success(
+      missingCount.value
+        ? `已保存 ${doc.title}（${missingCount.value} 个组件未加载，其参数与连线已按原样保留）`
+        : `已保存 ${doc.title}`,
+    )
   } catch (err) {
     ElMessage.error(`保存失败：${err.message}`)
   } finally {
@@ -768,6 +788,7 @@ function resetCanvas() {
   workflowName.value = '未命名工作流'
   workflowEnv.value = []
   additionState.value = null
+  preservedInputs.value = []
   validateReport.value = null
   runResult.value = null
   activeTab.value = 'validate'
@@ -1029,6 +1050,9 @@ async function loadPlugins() {
     typeColors.value = typeColorMap(Object.keys(data.typeLabels))
   } catch (err) {
     ElMessage.error(`加载插件失败：${err.message}（确认项目服务仍在运行）`)
+  } finally {
+    // 失败也算"加载结束"：能力集会以缺失组件的形式体现在图上，保存时原样保留
+    pluginsReady.value = true
   }
 }
 
