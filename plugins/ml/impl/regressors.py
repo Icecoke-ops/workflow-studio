@@ -1,6 +1,6 @@
 """5 个回归模型组件：一个模型一个组件，不做「下拉选模型」。"""
 
-from iceengine.public import Component, check_array
+from iceengine.public import Component
 from ml.impl.model import SklearnModel
 
 
@@ -8,6 +8,7 @@ class _Regressor(Component):
     sklearn_module = ""
     sklearn_name = ""
     param_names = ()
+    param_space = {}
 
     @staticmethod
     def input_schema():
@@ -21,35 +22,23 @@ class _Regressor(Component):
         return {"model": {"type": "std_1.0@model", "title": "模型"}}
 
     def __init__(self, config):
-        self.estimator = _make_estimator(
-            self.sklearn_module,
-            self.sklearn_name,
-            {
-                name: config[name]
-                for name in self.param_names
-                if config.get(name) is not None
-            },
-        )
+        self.estimator_cls = _estimator_class(self.sklearn_module, self.sklearn_name)
+        self.params = {
+            name: config[name]
+            for name in self.param_names
+            if config.get(name) is not None
+        }
+        self.space = dict(self.param_space)
 
     def invoke(self, x, y):
-        check_array(x)
-        check_array(y)
-        if y.shape[1] != 1:
-            raise ValueError(f"y 需要 1 列（当前 {y.shape[1]} 列）；请接目标矩阵")
-        if x.shape[0] != y.shape[0]:
-            raise ValueError(f"行数不一致：x {x.shape[0]} 行，y {y.shape[0]} 行")
-        try:
-            self.estimator.fit(x, y[:, 0])
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"{self.sklearn_name} 训练失败：{exc}") from exc
-        return {"model": SklearnModel(self.estimator)}
+        model = SklearnModel(self.estimator_cls, self.params, self.space)
+        return {"model": model.fit(x, y)}
 
 
-def _make_estimator(module, name, kwargs):
+def _estimator_class(module, name):
     import importlib
 
-    estimator_cls = getattr(importlib.import_module(f"sklearn.{module}"), name)
-    return estimator_cls(**kwargs)
+    return getattr(importlib.import_module(f"sklearn.{module}"), name)
 
 
 class LinearRegression(_Regressor):
@@ -79,6 +68,15 @@ class Ridge(_Regressor):
     sklearn_module = "linear_model"
     sklearn_name = "Ridge"
     param_names = ("alpha", "fit_intercept")
+    param_space = {
+        "alpha": {
+            "kind": "float",
+            "low": 1e-4,
+            "high": 100.0,
+            "log": True,
+            "title": "正则强度",
+        },
+    }
 
     @staticmethod
     def config_schema():
@@ -107,6 +105,15 @@ class Lasso(_Regressor):
     sklearn_module = "linear_model"
     sklearn_name = "Lasso"
     param_names = ("alpha", "max_iter")
+    param_space = {
+        "alpha": {
+            "kind": "float",
+            "low": 1e-5,
+            "high": 10.0,
+            "log": True,
+            "title": "正则强度",
+        },
+    }
 
     @staticmethod
     def config_schema():
@@ -136,6 +143,36 @@ class RandomForestRegressor(_Regressor):
     sklearn_module = "ensemble"
     sklearn_name = "RandomForestRegressor"
     param_names = ("n_estimators", "max_depth", "random_state")
+    param_space = {
+        "n_estimators": {
+            "kind": "int",
+            "low": 50,
+            "high": 500,
+            "title": "树的数量",
+        },
+        "max_depth": {
+            "kind": "choice",
+            "values": [None, 3, 5, 8, 12, 20],
+            "title": "最大深度",
+        },
+        "min_samples_split": {
+            "kind": "int",
+            "low": 2,
+            "high": 20,
+            "title": "最小分裂样本数",
+        },
+        "min_samples_leaf": {
+            "kind": "int",
+            "low": 1,
+            "high": 10,
+            "title": "叶节点最小样本数",
+        },
+        "max_features": {
+            "kind": "choice",
+            "values": ["sqrt", "log2", 1.0],
+            "title": "分裂特征数",
+        },
+    }
 
     @staticmethod
     def config_schema():
@@ -168,6 +205,38 @@ class GradientBoostingRegressor(_Regressor):
     sklearn_module = "ensemble"
     sklearn_name = "GradientBoostingRegressor"
     param_names = ("n_estimators", "learning_rate", "max_depth")
+    param_space = {
+        "n_estimators": {
+            "kind": "int",
+            "low": 50,
+            "high": 500,
+            "title": "提升轮数",
+        },
+        "learning_rate": {
+            "kind": "float",
+            "low": 0.01,
+            "high": 0.3,
+            "log": True,
+            "title": "学习率",
+        },
+        "max_depth": {
+            "kind": "int",
+            "low": 2,
+            "high": 6,
+            "title": "最大深度",
+        },
+        "subsample": {
+            "kind": "float",
+            "low": 0.6,
+            "high": 1.0,
+            "title": "行采样比例",
+        },
+        "max_features": {
+            "kind": "choice",
+            "values": ["sqrt", "log2", 1.0],
+            "title": "分裂特征数",
+        },
+    }
 
     @staticmethod
     def config_schema():

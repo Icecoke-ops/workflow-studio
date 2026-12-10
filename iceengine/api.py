@@ -9,11 +9,98 @@
 * 可选实现 ``close()``
 """
 
+import math
 import os
 import re
 from abc import ABC, abstractmethod
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+SEARCH_KINDS = ("int", "float", "choice")
+_SEARCH_KEYS = {
+    "int": {"kind", "low", "high", "title"},
+    "float": {"kind", "low", "high", "log", "title"},
+    "choice": {"kind", "values", "title"},
+}
+
+
+def _is_number(value):
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def check_search_space(space, *, allow_empty=False):
+    """校验并规范化 ``SearchableModel.search_space()`` 的返回值。
+
+    参数空间是一个 ``{参数名: 描述}`` 的 dict；只允许 ``int`` / ``float`` / ``choice``
+    三种描述。返回深拷贝后的规范化结果（方便 GA/ACO 等直接消费）。
+    """
+
+    if not isinstance(space, dict):
+        raise ValueError(f"参数空间必须是 dict，实际 {type(space).__name__}")
+    if not space:
+        if allow_empty:
+            return {}
+        raise ValueError("参数空间为空：该模型没有可搜索的参数")
+
+    checked = {}
+    for name, spec in space.items():
+        if not isinstance(name, str) or not name.isidentifier():
+            raise ValueError(f"参数空间里的参数名不合法：{name!r}")
+        if not isinstance(spec, dict):
+            raise ValueError(f"{name}: 参数描述必须是 dict")
+        kind = spec.get("kind")
+        if kind not in SEARCH_KINDS:
+            raise ValueError(f"{name}: kind 必须是 {SEARCH_KINDS} 之一，实际 {kind!r}")
+        extra = set(spec) - _SEARCH_KEYS[kind]
+        if extra:
+            raise ValueError(f"{name}: 参数描述里有不支持的字段 {sorted(extra)}")
+        item = {"kind": kind}
+        if "title" in spec:
+            if not isinstance(spec["title"], str):
+                raise ValueError(f"{name}: title 必须是字符串")
+            item["title"] = spec["title"]
+
+        if kind in ("int", "float"):
+            low, high = spec.get("low"), spec.get("high")
+            if kind == "int":
+                if not isinstance(low, int) or isinstance(low, bool):
+                    raise ValueError(f"{name}: int 的 low 必须是整数")
+                if not isinstance(high, int) or isinstance(high, bool):
+                    raise ValueError(f"{name}: int 的 high 必须是整数")
+            else:
+                if not _is_number(low) or not _is_number(high):
+                    raise ValueError(f"{name}: float 的 low/high 必须是有限数值")
+            if low > high:
+                raise ValueError(f"{name}: low 不能大于 high（{low} > {high}）")
+            item.update(low=low, high=high)
+            if kind == "float" and spec.get("log"):
+                if low <= 0:
+                    raise ValueError(f"{name}: log 采样要求 low > 0")
+                item["log"] = True
+        else:
+            values = spec.get("values")
+            if not isinstance(values, (list, tuple)) or not values:
+                raise ValueError(f"{name}: choice 的 values 必须是非空列表")
+            seen = set()
+            clean = []
+            for value in values:
+                if value is not None and not isinstance(value, (str, int, float, bool)):
+                    raise ValueError(f"{name}: choice 的值只能是字符串/数字/布尔/null")
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise ValueError(f"{name}: choice 的值不能是 NaN/Inf")
+                key = (type(value).__name__, repr(value))
+                if key in seen:
+                    raise ValueError(f"{name}: choice 的值重复：{value!r}")
+                seen.add(key)
+                clean.append(value)
+            item["values"] = clean
+        checked[name] = item
+    return checked
 
 
 def expand_env(text):
@@ -81,3 +168,27 @@ class PredictorModel(ABC):
     @abstractmethod
     def predict(self, x):
         """输入二维 numpy 数组（``std_1.0@array``），返回与行数等长的预测值。"""
+
+
+class SearchableModel(PredictorModel):
+    """可被参数搜索算法调优的模型。
+
+    ``search_space()`` 只描述要搜索的参数；没列出来的参数保持 ``get_params()`` 里的
+    基础值。搜索插件（GA / ACO / SA / PSO）只依赖这个协议，不 import 任何具体插件。
+    """
+
+    @abstractmethod
+    def search_space(self, context=None) -> dict:
+        """返回参数空间；``context`` 可选，含 ``n_features`` / ``n_samples``。"""
+
+    @abstractmethod
+    def get_params(self) -> dict:
+        """返回当前基础参数（不含训练状态）。"""
+
+    @abstractmethod
+    def clone(self, **params) -> "SearchableModel":
+        """用基础参数 + 覆盖参数造一个未训练副本。"""
+
+    @abstractmethod
+    def fit(self, x, y) -> "SearchableModel":
+        """在 x/y 上训练并返回自己（或新的已训练对象）。"""

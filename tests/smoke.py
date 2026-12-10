@@ -64,10 +64,10 @@ def main():
         registry = Registry().load(ROOT / "plugins")
         check(
             sorted(registry.plugins)
-            == ["dataio", "dataset", "eval", "feature", "ml", "std", "table"],
+            == ["dataio", "dataset", "eval", "feature", "ml", "search", "std", "table"],
             f"插件集合 {sorted(registry.plugins)}",
         )
-        check(len(registry.components) == 34, f"组件数 {len(registry.components)}")
+        check(len(registry.components) == 38, f"组件数 {len(registry.components)}")
         check("std_1.0@model" in registry.types, "标准模型类型已注册")
         check("std_1.0@table" in registry.types, "标准表格类型已注册")
         check("std_1.0@array" in registry.types, "标准数组类型已注册")

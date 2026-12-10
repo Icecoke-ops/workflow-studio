@@ -136,10 +136,10 @@ def case_real_plugins_load():
     check("std_1.0@array" in registry.types, "std_1.0@array 应内置")
     check(
         sorted(registry.plugins)
-        == ["dataio", "dataset", "eval", "feature", "ml", "std", "table"],
+        == ["dataio", "dataset", "eval", "feature", "ml", "search", "std", "table"],
         f"插件集合应含内置 std：{sorted(registry.plugins)}",
     )
-    check(len(registry.components) == 34, f"组件总数应为 34：{len(registry.components)}")
+    check(len(registry.components) == 38, f"组件总数应为 38：{len(registry.components)}")
 
 
 def case_impl_subpackage_import():
@@ -830,16 +830,16 @@ def case_reload_same_dir():
     second = Registry().load(ROOT / "plugins")
     check(
         sorted(first.plugins)
-        == ["dataio", "dataset", "eval", "feature", "ml", "std", "table"],
+        == ["dataio", "dataset", "eval", "feature", "ml", "search", "std", "table"],
         f"第一次插件：{sorted(first.plugins)}",
     )
     check(
         sorted(second.plugins)
-        == ["dataio", "dataset", "eval", "feature", "ml", "std", "table"],
+        == ["dataio", "dataset", "eval", "feature", "ml", "search", "std", "table"],
         f"第二次插件：{sorted(second.plugins)}",
     )
-    check(len(first.components) == 34, f"第一次组件数：{len(first.components)}")
-    check(len(second.components) == 34, f"第二次组件数：{len(second.components)}")
+    check(len(first.components) == 38, f"第一次组件数：{len(first.components)}")
+    check(len(second.components) == 38, f"第二次组件数：{len(second.components)}")
     check(first.types == second.types, "两次加载的类型集合应一致")
     first_cls = first.get_component("dataio", "LoadCSV").cls
     second_cls = second.get_component("dataio", "LoadCSV").cls

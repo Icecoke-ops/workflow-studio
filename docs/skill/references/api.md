@@ -245,7 +245,7 @@ GET http://127.0.0.1:51234/api/health
 ```
 
 ```json
-{"ok": true, "engine": "0.9.0", "plugins": 7, "components": 34}
+{"ok": true, "engine": "0.9.0", "plugins": 8, "components": 38}
 ```
 
 ### GET /api/plugins
@@ -316,7 +316,7 @@ GET http://127.0.0.1:51234/api/plugins
 }
 ```
 
-示例只截取 `std` 与 `dataio.LoadCSV`；真实响应列出 7 个插件、34 个组件。
+示例只截取 `std` 与 `dataio.LoadCSV`；真实响应列出 8 个插件、38 个组件。
 
 字段含义：
 
@@ -341,7 +341,7 @@ GET http://127.0.0.1:51234/api/project
   "root": "D:\\work\\demo",
   "name": "demo",
   "launcher": "http://127.0.0.1:8765",
-  "plugins": {"global": 6, "project": 0},
+  "plugins": {"global": 7, "project": 0},
   "skipped": [],
   "errors": []
 }
@@ -350,7 +350,7 @@ GET http://127.0.0.1:51234/api/project
 **项目级插件**：全局 `plugins/` 与项目根下 `plugins/` 在项目服务**启动时**一起加载，合并进同一个 registry（`/api/plugins` 里并列出现）——`/api/plugins`、`/api/project` 与 `skipped` 反映的都是这份**启动快照**。`/api/run`、`/api/validate` 每次起子进程都从磁盘重扫插件根：改已有插件代码、新建项目 `plugins/<name>/`，下一次校验/执行就生效，**不需要 restart**；要让 `GET /api/plugins`、`GET /api/project` 的 schema / `skipped` / 计数更新，仍需 `POST /api/projects/restart`。项目插件是项目内文件，装/改/删/改名只能用 `POST /api/mkdir` + `POST /api/file` / `POST /api/rename` / `POST /api/delete` 写，**不要**用本地文件工具或自己写脚本直接操作磁盘；全局 `plugins/` 智能体不要动。
 
 - `plugins.global`：来自引擎自带 `plugins/`；`plugins.project`：来自本项目根下 `plugins/`。插件是这两个根下的**子目录**（目录名 == 插件名），zip 不是加载格式。
-- 内置 `std` 不是目录里的插件，**不计入这两个数**：`health.plugins = global + project + 1`（例如 `6 + 0 + 1 = 7`）。
+- 内置 `std` 不是目录里的插件，**不计入这两个数**：`health.plugins = global + project + 1`（例如 `7 + 0 + 1 = 8`）。
 - 加载失败只进下面的 `skipped`，`health` 不归零；同名冲突或 schema 不合法才是硬错误：`/api/project` 回 `ok:false`、`health.plugins` 归零，文件接口照常可用；这种启动就失败的状态下 `validate` / `run` 会直接返回加载错误，删掉/改名冲突目录后必须 restart 恢复。
 - 插件目录结构、最小可跑骨架、安装路径（项目插件用 `POST /api/mkdir` + `POST /api/file` 写进来，下一次 `run` / `validate` 即加载；禁止本地文件工具；全局插件只能由用户/宿主装，智能体不要动）见 `references/plugins.md`。
 - `skipped`：被跳过的条目，形状 `[{"file": "...", "path": "...", "reason": "...", "source": "global"|"project"}]`。只表示**没有 `components.py` 的子目录**，或宽容模式下加载失败的插件；根下的 `*.zip` 等**文件**直接忽略，不会出现在这里。跳过不算错误，`ok` 仍为 `true`。

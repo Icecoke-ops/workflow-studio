@@ -23,7 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from iceengine import __version__ as ENGINE_VERSION
-from iceengine.public import PredictorModel
+from iceengine.public import PredictorModel, SearchableModel, check_search_space
 from iceengine.registry import Registry
 
 from _harness import (
@@ -87,6 +87,46 @@ def case_random_forest():
 def case_gradient_boosting():
     assert_predicts(
         "GradientBoostingRegressor", {"n_estimators": 20, "max_depth": 2}
+    )
+
+
+def _safe_value(spec):
+    if spec["kind"] == "int":
+        return spec["low"]
+    if spec["kind"] == "float":
+        return spec["low"]
+    return spec["values"][-1]
+
+
+def case_searchable_models():
+    """可搜参模型要能返回合法参数空间，clone/fit 后还能预测。"""
+    configs = {
+        "Ridge": {},
+        "Lasso": {},
+        "RandomForestRegressor": {"n_estimators": 20, "random_state": 0},
+        "GradientBoostingRegressor": {"n_estimators": 20, "max_depth": 2},
+    }
+    x, y = training_arrays()
+    for name, config in configs.items():
+        model = train(name, config)
+        check(isinstance(model, SearchableModel), f"{name} 应实现 SearchableModel")
+        space = check_search_space(model.search_space())
+        check(space, f"{name} 的参数空间不能为空")
+        overrides = {key: _safe_value(spec) for key, spec in space.items()}
+        clone = model.clone(**overrides)
+        check(isinstance(clone, SearchableModel), f"{name}.clone 应返回 SearchableModel")
+        params = clone.get_params()
+        for key, value in overrides.items():
+            check(params.get(key) == value, f"{name}.clone 未写入参数 {key}={value!r}")
+        clone.fit(x, y)
+        predictions = clone.predict(x)
+        check(len(predictions) == len(x), f"{name} clone 后预测行数不对")
+
+    linear = train("LinearRegression")
+    check(isinstance(linear, SearchableModel), "LinearRegression 也应实现 SearchableModel")
+    check(
+        check_search_space(linear.search_space(), allow_empty=True) == {},
+        "LinearRegression 没有可搜参数，空间应为空",
     )
 
 
@@ -440,6 +480,7 @@ CASES = [
     ("Lasso 训练并输出 PredictorModel", case_lasso),
     ("RandomForestRegressor 训练并输出 PredictorModel", case_random_forest),
     ("GradientBoostingRegressor 训练并输出 PredictorModel", case_gradient_boosting),
+    ("可搜参模型：空间合法、clone/fit 可预测", case_searchable_models),
     ("PredictModel 入 x 数组、出 predictions 数组", case_predict_model_outputs_array),
     ("SaveModel/LoadModel 同进程往返预测逐位一致", case_save_load_roundtrip),
     ("新进程加载保存的模型并复现指标", case_save_load_cross_process),

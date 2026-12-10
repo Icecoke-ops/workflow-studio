@@ -294,8 +294,8 @@ def main():
         check(
             body["ok"] is True
             and body["engine"] == ENGINE_VERSION
-            and body["plugins"] == 7
-            and body["components"] == 34,
+            and body["plugins"] == 8
+            and body["components"] == 38,
             f"健康检查 {body}（engine {ENGINE_VERSION}）",
         )
         check(check_health(body) == body, "health 响应通过 check_health")
@@ -306,12 +306,12 @@ def main():
         check(
             status == 200
             and set(plugins)
-            == {"std", "dataio", "dataset", "eval", "feature", "ml", "table"},
+            == {"std", "dataio", "dataset", "eval", "feature", "ml", "search", "table"},
             f"插件 {sorted(plugins)}",
         )
         check(check_plugins(body) == body, "plugins 响应通过 check_plugins")
         total = sum(len(item["components"]) for item in plugins.values())
-        check(total == 34, f"组件数 {total}")
+        check(total == 38, f"组件数 {total}")
 
         std = plugins["std"]
         check(
@@ -885,7 +885,7 @@ def main():
         try:
             probe_health = wait_health(f"http://127.0.0.1:{probe_port}", timeout=10)
             check(
-                probe_health is not None and probe_health["plugins"] == 8,
+                probe_health is not None and probe_health["plugins"] == 9,
                 f"探针 Studio 健康检查 {probe_health}",
             )
             probe_api = Api(f"http://127.0.0.1:{probe_port}")
@@ -1115,8 +1115,8 @@ def main():
         try:
             rel_health = wait_health(f"http://127.0.0.1:{rel_port}", timeout=10)
             check(
-                rel_health is not None and rel_health["plugins"] == 8,
-                f"启动目录 Studio 用相对插件目录加载到 8 个插件：{rel_health}",
+                rel_health is not None and rel_health["plugins"] == 9,
+                f"启动目录 Studio 用相对插件目录加载到 9 个插件：{rel_health}",
             )
             rel_api = Api(f"http://127.0.0.1:{rel_port}")
             status, _, body = rel_api.json("/api/run", {"workflow": rel_workflow})
@@ -1179,7 +1179,7 @@ def main():
             f"project 形状 {body}",
         )
         check(
-            body["plugins"] == {"global": 6, "project": 0}
+            body["plugins"] == {"global": 7, "project": 0}
             and body["skipped"] == []
             and body["errors"] == [],
             f"project 插件概况 {body['plugins']} / skipped={body['skipped']}",
@@ -1750,13 +1750,13 @@ def main():
                 f"项目 plugins 里的非插件目录进 skipped：{body['skipped']}",
             )
             check(
-                body["plugins"] == {"global": 6, "project": 0},
+                body["plugins"] == {"global": 7, "project": 0},
                 f"根下 zip 不参与扫描，全局插件照常加载：{body['plugins']}",
             )
             status, _, health_body = unrelated_api.json("/api/health")
             check(
-                health_body["plugins"] == 7,
-                f"跳过非插件目录后仍是 7 个插件（std + 全局 6）：{health_body}",
+                health_body["plugins"] == 8,
+                f"跳过非插件目录后仍是 8 个插件（std + 全局 7）：{health_body}",
             )
         finally:
             if unrelated_studio is not None:
@@ -1969,7 +1969,7 @@ def main():
                 }
                 check(
                     packages
-                    == {"dataio", "dataset", "eval", "feature", "ml", "table"},
+                    == {"dataio", "dataset", "eval", "feature", "ml", "search", "table"},
                     f"zip 打包全部已加载插件（不含 builtin std）：{sorted(packages)}",
                 )
                 check(
@@ -2019,6 +2019,7 @@ def main():
                         "feature",
                         "ml",
                         "newplug",
+                        "search",
                         "table",
                     },
                     f"发布按磁盘重扫，新插件进包：{sorted(packages)}",

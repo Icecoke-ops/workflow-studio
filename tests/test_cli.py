@@ -394,9 +394,11 @@ def case_plugins_command():
         "eval",
         "feature",
         "ml",
+        "search",
         "table",
         "LoadCSV",
         "PredictModel",
+        "GeneticSearch",
         "SplitXY",
         "EvaluateRegression",
     ):

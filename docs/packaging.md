@@ -47,7 +47,7 @@ CLI 不再打印“插件目录不存在”的警告。第三方项目也可以�
 
 外部代码（插件、钩子、宿主、第三方项目）**只允许**从 `iceengine.public` import：
 
-- 插件 SDK：`Component`、`PredictorModel`、`expand_env`、`check_array`；
+- 插件 SDK：`Component`、`PredictorModel`、`SearchableModel`、`expand_env`、`check_array`、`check_search_space`；
 - 宿主：`Registry`、`prepare`、`run_once`、`execute`、`run`、`serialize`；
 - 校验：`load_workflow`、`validate`、`Workflow`；
 - 异常：`WorkflowError` 及其子类。

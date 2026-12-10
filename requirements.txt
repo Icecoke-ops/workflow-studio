@@ -9,6 +9,7 @@
 -r plugins/eval/requirements.txt
 -r plugins/feature/requirements.txt
 -r plugins/ml/requirements.txt
+-r plugins/search/requirements.txt
 -r plugins/table/requirements.txt
 
 oracledb==26.2.0

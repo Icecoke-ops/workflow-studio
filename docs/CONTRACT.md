@@ -132,6 +132,35 @@ class LoadCSV(Component):
 
 所以 `pre` / `infer` 这类改名，第一次执行就会被抓住。
 
+### 3.4 可搜参模型（SearchableModel）
+
+需要被参数搜索算法（`search` 插件）调优的模型，继承 `iceengine.public.SearchableModel`（它本身是 `PredictorModel` 的子类），额外实现四个方法：
+
+| 方法 | 契约 |
+|---|---|
+| `search_space(context=None)` | 返回 `{参数名: 描述}`；`context` 可含 `n_features` / `n_samples`。只列要搜的参数 |
+| `get_params()` | 返回当前基础参数（不含训练状态）；搜索算法用它做初始个体 |
+| `clone(**params)` | 用基础参数 + 覆盖参数造一个**未训练**副本，不能复用已 fit 的 estimator |
+| `fit(x, y)` | 在训练集上训练并返回自己（或新的已训练对象）；`predict` 仍来自 `PredictorModel` |
+
+参数空间只允许三种描述，统一用 `iceengine.public.check_search_space()` 校验：
+
+```python
+{
+  "alpha":      {"kind": "float", "low": 1e-4, "high": 100.0, "log": True},
+  "max_depth":  {"kind": "int", "low": 2, "high": 20},
+  "max_features": {"kind": "choice", "values": ["sqrt", "log2", 1.0, None]},
+}
+```
+
+- `int`：整数上下限，采样包含两端；
+- `float`：有限数值上下限；`log=True` 时要求 `low > 0`；
+- `choice`：非空、去重，值只能是字符串 / 数字 / 布尔 / null；
+- 不在空间里的参数保持 `get_params()` 的基础值，不会被清掉；
+- 候选 `fit` 失败由搜索算法记最低分，不中断整轮。
+
+`search` 插件提供 `GeneticSearch` / `AntColonySearch` / `SimulatedAnnealing` / `ParticleSwarmOptimization` 四个组件，输入 `model + x_train/y_train + x_valid/y_valid`，输出 `model / best_params / history / best_score`。它们只依赖 `SearchableModel` 协议，不 import 任何具体模型插件。
+
 ---
 
 ## 4. Schema 契约
@@ -302,7 +331,7 @@ Studio 是两层进程：
 
 | 方法 | 路径 | 响应 |
 |---|---|---|
-| GET | `/api/health` | `{"ok":true,"engine":"0.9.0","plugins":7,"components":34}` |
+| GET | `/api/health` | `{"ok":true,"engine":"0.9.0","plugins":8,"components":38}` |
 | GET | `/api/plugins` | `{"plugins":[{name,version,title,types:[{id,desc}],components:[{name,title,desc,config_schema,input_schema,output_schema}]}]}` |
 | GET | `/api/project` | `{"ok":true,"root","name","launcher","plugins":{"global":n,"project":n},"skipped":[{"file","path","reason","source"}],"errors":[]}` |
 | GET | `/api/tree` | `?path=<项目内相对路径>`（空串=项目根）→ `{"ok":true,"path","entries":[{name,path,kind:"dir"\|"file",size?}],"errors":[]}`，只列一层，目录在前 |
