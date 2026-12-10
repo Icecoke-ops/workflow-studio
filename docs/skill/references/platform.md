@@ -203,7 +203,7 @@ curl -sS -X POST http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc
   "flow": {
     "name": "平台最小示例：读 CSV 选列写回",
     "run_id": "20261201-102635-7b34",
-    "engine": "0.8.1",
+    "engine": "0.9.0",
     "started_at": "2026-12-01T10:26:35.819+08:00",
     "finished_at": "2026-12-01T10:26:36.440+08:00",
     "duration_ms": 619.9
@@ -266,7 +266,7 @@ curl -sS -X POST http://127.0.0.1:8680/api/graphs/4ef520f8-84d7-4d72-9b18-a850fc
 {
   "uuid": "4ef520f8-84d7-4d72-9b18-a850fc44bf82",
   "ok": false,
-  "flow": {"name": "平台最小示例：读 CSV 选列写回", "run_id": "20261201-102637-f7c0", "engine": "0.8.1", "started_at": "2026-12-01T10:26:37.058+08:00", "finished_at": "2026-12-01T10:26:37.680+08:00", "duration_ms": 622.5},
+  "flow": {"name": "平台最小示例：读 CSV 选列写回", "run_id": "20261201-102637-f7c0", "engine": "0.9.0", "started_at": "2026-12-01T10:26:37.058+08:00", "finished_at": "2026-12-01T10:26:37.680+08:00", "duration_ms": 622.5},
   "errors": ["节点 load（dataio.LoadCSV）执行失败：[Errno 2] No such file or directory: '<workspace>/data.csv'"],
   "order": ["load", "select", "save"],
   "nodes": [
