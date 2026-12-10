@@ -303,8 +303,11 @@ class _FakeRaw:
 class _FakeDb:
     """QueryTable 眼里的连接对象：记录 begin/end 的调用顺序。"""
 
-    def __init__(self, cursor):
-        self.label = "MySQL"
+    _LABELS = {"mysql": "MySQL", "sqlserver": "SQL Server", "oracle": "Oracle"}
+
+    def __init__(self, cursor, dialect="mysql"):
+        self.dialect = dialect
+        self.label = self._LABELS[dialect]
         self.timeout = 15
         self._cursor = cursor
         self.calls = []
@@ -371,6 +374,258 @@ def case_query_ends_transaction_on_error():
     check(cursor.closed, "失败也要关闭游标")
 
 
+# ---- 查询的方言只读门 ---------------------------------------------------
+
+def _query_class():
+    get_registry()
+    from dataio.impl.query import QueryTable
+
+    return QueryTable
+
+
+def _query_rejects(sql, dialect, *fragments):
+    """方言检查应在取游标之前拒绝，返回异常供继续断言。"""
+    QueryTable = _query_class()
+    db = _FakeDb(_FakeCursor(), dialect)
+    exc = expect_raises(
+        ValueError, lambda: QueryTable({"sql": sql}).invoke(db), *fragments
+    )
+    check(db.calls == [], f"方言检查应在取游标之前拒绝，实际调用了：{db.calls}")
+    return exc
+
+
+def _query_accepts(sql, dialect):
+    QueryTable = _query_class()
+    db = _FakeDb(_FakeCursor(rows=((1,),)), dialect)
+    result = QueryTable({"sql": sql}).invoke(db)
+    check(
+        list(result["table"]["value"]) == [1],
+        f"{dialect} 的合法 SQL 被误杀：{sql}",
+    )
+
+
+def case_query_sqlserver_rejects_select_into():
+    exc = _query_rejects(
+        "SELECT * INTO t2 FROM t1", "sqlserver", "SQL Server", "INTO"
+    )
+    check("建表" in str(exc), f"应说明 INTO 会建表：{exc}")
+
+
+def case_query_sqlserver_rejects_side_effects():
+    rules = [
+        ("SELECT NEXT VALUE FOR seq", "NEXT VALUE FOR"),
+        ("SELECT * FROM OPENROWSET('MSOLEDBSQL', 'srv', 'SELECT 1')", "OPENROWSET"),
+        ("SELECT * FROM OPENQUERY(srv, 'SELECT 1')", "OPENQUERY"),
+        ("SELECT 1 AS bulk", "BULK"),
+    ]
+    for sql, reason in rules:
+        exc = _query_rejects(sql, "sqlserver", "SQL Server", reason)
+        check("只读" in str(exc), f"{reason} 的报错应说明只读：{exc}")
+
+
+def case_query_mysql_rejects_file_read_and_exec_comment():
+    _query_rejects("SELECT LOAD_FILE('/etc/passwd')", "mysql", "MySQL", "LOAD_FILE")
+    exc = _query_rejects(
+        "SELECT 1 /*!50000 UNION SELECT 1 */", "mysql", "MySQL", "/*!"
+    )
+    check("执行" in str(exc), f"应说明可执行注释会被执行：{exc}")
+
+
+def case_query_outfile_blocked_for_all_dialects():
+    QueryTable = _query_class()
+    for sql in (
+        "SELECT * INTO OUTFILE '/tmp/a.csv' FROM t",
+        "SELECT 1 INTO DUMPFILE '/tmp/a.bin'",
+    ):
+        expect_raises(
+            ValueError,
+            lambda sql=sql: QueryTable({"sql": sql}),
+            "INTO OUTFILE / INTO DUMPFILE",
+        )
+
+
+def case_query_accepts_legal_sql():
+    legal = {
+        "mysql": (
+            "SELECT 1; -- 注释",
+            "SELECT 1; # 注释",
+            "SELECT '--不是注释; 也不会多语句' AS value",
+            "SELECT '/*!50000 */' AS value",
+        ),
+        "sqlserver": (
+            "SELECT 1; -- 注释",
+            "SELECT TOP 1 * FROM t WHERE name = '--x'",
+        ),
+        "oracle": (
+            "SELECT 1; -- 注释",
+            "SELECT * FROM t WHERE name = '--x'",
+        ),
+    }
+    for dialect, statements in legal.items():
+        for sql in statements:
+            _query_accepts(sql, dialect)
+
+
+def case_query_mysql_dash_needs_whitespace():
+    exc = _query_rejects("SELECT 1--; DELETE FROM t", "mysql", "MySQL", "分号")
+    check("单条查询" in str(exc), f"应报多语句：{exc}")
+
+
+def case_query_removes_cursor_timeout_branch():
+    """查询超时改由连接层设置，查询组件不该再碰游标的 timeout。"""
+    QueryTable = _query_class()
+    cursor = _FakeCursor()
+    cursor.timeout = 99
+    QueryTable({"sql": "SELECT 1"}).invoke(_FakeDb(cursor))
+    check(cursor.timeout == 99, "查询层不该再设置游标 timeout（改由连接层负责）")
+
+
+# ---- 连接层的查询超时 ---------------------------------------------------
+
+_SQLSERVER_CONFIG = {
+    "host": "db.example",
+    "port": 1433,
+    "database": "demo",
+    "driver": "ODBC Driver 17 for SQL Server",
+    "encrypt": "no",
+    "trust_certificate": False,
+    "user": "sa",
+    "password": "secret",
+    "timeout": 7,
+}
+
+_MYSQL_CONFIG = {
+    "host": "db.example",
+    "port": 3306,
+    "database": "demo",
+    "charset": "utf8mb4",
+    "user": "reader",
+    "password": "secret",
+    "timeout": 9,
+}
+
+_ORACLE_CONFIG = {
+    "host": "db.example",
+    "port": 1521,
+    "service": "ORCL",
+    "user": "reader",
+    "password": "secret",
+    "timeout": 11,
+}
+
+
+def _with_fake_module(name, module, fn):
+    """临时把驱动模块换成假对象，调用结束原样还原。"""
+    saved = sys.modules.get(name)
+    sys.modules[name] = module
+    try:
+        return fn()
+    finally:
+        if saved is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = saved
+
+
+def case_sqlserver_sets_query_timeout():
+    """pyodbc 的 connect(timeout=) 只管登录，查询超时必须设到 Connection.timeout。"""
+    get_registry()
+    from dataio.impl.connection import ConnectSQLServer
+
+    recorded = {}
+
+    class _FakeConnection:
+        timeout = None
+
+    class _FakePyodbc:
+        @staticmethod
+        def drivers():
+            return ["ODBC Driver 17 for SQL Server"]
+
+        @staticmethod
+        def connect(connection_string, timeout):
+            recorded["connection_string"] = connection_string
+            recorded["login_timeout"] = timeout
+            return _FakeConnection()
+
+    raw = _with_fake_module(
+        "pyodbc", _FakePyodbc, lambda: ConnectSQLServer(_SQLSERVER_CONFIG)._open()
+    )
+    check(recorded["login_timeout"] == 7, f"登录超时应仍是 7 秒：{recorded}")
+    check(
+        "SERVER=db.example,1433" in recorded["connection_string"],
+        f"连接串不对：{recorded['connection_string']}",
+    )
+    check(raw.timeout == 7, f"建连后应设置查询超时 7 秒，实际 {raw.timeout!r}")
+
+
+def case_mysql_keeps_driver_timeouts():
+    """MySQL 的查询超时走驱动的 read_timeout，不该被套上 pyodbc 的 query timeout。"""
+    get_registry()
+    from dataio.impl.connection import ConnectMySQL
+
+    recorded = {}
+
+    class _FakeCursor:
+        def execute(self, sql):
+            recorded["session_sql"] = sql
+
+        def close(self):
+            recorded["cursor_closed"] = True
+
+    class _FakeRaw:
+        def cursor(self):
+            return _FakeCursor()
+
+        def close(self):
+            raise AssertionError("只读会话设置成功时不该关闭连接")
+
+    class _FakePymysql:
+        @staticmethod
+        def connect(**kwargs):
+            recorded.update(kwargs)
+            return _FakeRaw()
+
+    raw = _with_fake_module(
+        "pymysql", _FakePymysql, lambda: ConnectMySQL(_MYSQL_CONFIG)._open()
+    )
+    check(recorded["read_timeout"] == 9, f"MySQL 查询超时用 read_timeout：{recorded}")
+    check(recorded["connect_timeout"] == 9, f"MySQL 登录超时用 connect_timeout：{recorded}")
+    check(
+        recorded["session_sql"] == "SET SESSION TRANSACTION READ ONLY",
+        f"应设置只读会话：{recorded.get('session_sql')}",
+    )
+    check(not hasattr(raw, "timeout"), "MySQL 连接不该被设置 pyodbc 的 timeout 属性")
+
+
+def case_oracle_keeps_call_timeout():
+    """Oracle 的查询超时是毫秒级的 call_timeout，本次改动不能碰它。"""
+    get_registry()
+    from dataio.impl.connection import ConnectOracle
+
+    recorded = {}
+
+    class _FakeRaw:
+        pass
+
+    class _FakeOracle:
+        class defaults:
+            fetch_lobs = True
+
+        @staticmethod
+        def connect(**kwargs):
+            recorded.update(kwargs)
+            return _FakeRaw()
+
+    with env_guard():
+        os.environ.pop("ORACLE_CLIENT_LIB", None)
+        raw = _with_fake_module(
+            "oracledb", _FakeOracle, lambda: ConnectOracle(_ORACLE_CONFIG)._open()
+        )
+    check(recorded["tcp_connect_timeout"] == 11, f"Oracle 登录超时不对：{recorded}")
+    check(raw.call_timeout == 11000, f"Oracle 查询超时应为毫秒：{raw.call_timeout!r}")
+
+
 def case_oracle_fetch_lobs_default():
     """oracledb 26 的 Connection 已没有 fetch_lobs，只能改 defaults。"""
     get_registry()
@@ -409,6 +664,16 @@ CASES = [
     ("SQL Server 探活后回滚隐式事务", case_alive_sqlserver_rolls_back),
     ("QueryTable 成功后结束事务并关游标", case_query_ends_transaction_on_success),
     ("QueryTable 失败也结束事务并关游标", case_query_ends_transaction_on_error),
+    ("SQL Server 拒绝 SELECT ... INTO 建表", case_query_sqlserver_rejects_select_into),
+    ("SQL Server 拒绝序列/外部查询/BULK", case_query_sqlserver_rejects_side_effects),
+    ("MySQL 拒绝 LOAD_FILE 与 /*! 可执行注释", case_query_mysql_rejects_file_read_and_exec_comment),
+    ("三个方言都拒绝 INTO OUTFILE / DUMPFILE", case_query_outfile_blocked_for_all_dialects),
+    ("三个方言的合法 SQL 不被误杀", case_query_accepts_legal_sql),
+    ("MySQL 的 -- 后没有空白不算注释", case_query_mysql_dash_needs_whitespace),
+    ("查询组件不再设置游标 timeout", case_query_removes_cursor_timeout_branch),
+    ("SQL Server 建连后设置查询超时", case_sqlserver_sets_query_timeout),
+    ("MySQL 仍用驱动 read_timeout，不受影响", case_mysql_keeps_driver_timeouts),
+    ("Oracle 仍用 call_timeout，不受影响", case_oracle_keeps_call_timeout),
     ("Oracle 关闭 LOB 惰性读取", case_oracle_fetch_lobs_default),
 ]
 

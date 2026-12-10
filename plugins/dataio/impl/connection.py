@@ -113,6 +113,16 @@ def _odbc_value(value):
     return "{" + str(value).replace("}", "}}") + "}"
 
 
+def _set_query_timeout(connection, timeout):
+    """给 pyodbc 连接设查询超时（秒）。
+
+    ``pyodbc.connect(timeout=)`` 只作用于登录握手，不影响之后的查询；查询超时是
+    ``Connection.timeout``，不设的话一条慢查询会把整个工作流一直挂着。
+    """
+    connection.timeout = timeout
+    return connection
+
+
 def _init_oracle_thick(oracledb):
     """ORACLE_CLIENT_LIB 有值时启用 thick 模式；进程内只初始化一次。"""
     global _thick_initialized
@@ -382,4 +392,5 @@ class ConnectSQLServer(_ConnectBase):
         ]
         if self.trust_certificate:
             parts.append("TrustServerCertificate=yes")
-        return pyodbc.connect(";".join(parts), timeout=self.timeout)
+        connection = pyodbc.connect(";".join(parts), timeout=self.timeout)
+        return _set_query_timeout(connection, self.timeout)

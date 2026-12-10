@@ -148,17 +148,19 @@ COMPONENTS = [Echo]
 | `LoadJSON` 读取 JSON | — → `table` | `path`（必填） |
 | `LoadExcel` 读取 Excel | — → `table` | `path`（必填）、`sheet`（空=第一张）、`header`（true） |
 | `SaveCSV` 保存 CSV | `data`（table）→ — | `path`（必填）、`encoding`（utf-8 / gbk）、`index`（false） |
-| `SaveExcel` 保存 Excel | `data`（table）→ — | `path`（必填，需 .xlsx）、`sheet`（Sheet1）、`index`（false） |
+| `SaveExcel` 保存 Excel | `data`（table）→ — | `path`（必填，需 .xlsx）、`sheet`（Sheet1；文件里已有同名工作表时只替换它，其他工作表保留）、`index`（false） |
 | `ConnectOracle` 连接 Oracle | — → `db`（connection） | `host`、`service`、`user`、`password`（必填）、`port`（1521）、`timeout`（15 秒） |
 | `ConnectMySQL` 连接 MySQL | — → `db` | `host`、`database`、`user`、`password`（必填）、`port`（3306）、`charset`（utf8mb4）、`timeout`（15 秒） |
 | `ConnectSQLServer` 连接 SQL Server | — → `db` | `host`、`database`、`user`、`password`（必填）、`port`（1433）、`driver`（ODBC Driver 17 for SQL Server）、`encrypt`（no）、`trust_certificate`（false）、`timeout`（15 秒） |
-| `QueryTable` 查询表 | `db`（connection）→ `table` | `sql`（必填；单条 `SELECT` / `WITH` 查询，多语句与 `INTO OUTFILE` / `INTO DUMPFILE` 直接拒绝） |
+| `QueryTable` 查询表 | `db`（connection）→ `table` | `sql`（必填；单条 `SELECT` / `WITH` 查询；构造期拦多语句与 `INTO OUTFILE` / `INTO DUMPFILE`，执行期按方言再拦建表 / 读服务器文件 / 推进序列） |
 
 - 一个连接组件可接多个 `QueryTable` 复用，不必每次查询各带一套连接参数。
-- `QueryTable` 的保护分两层：**语句检查**对所有数据库一致——单条查询、`SELECT` / `WITH` 开头、`WITH` 的 CTE 之后必须是 `SELECT`、拒绝 `INTO OUTFILE` / `INTO DUMPFILE`（方括号标识符按 SQL Server 规则跳过）；**数据库级只读**则因驱动而异：
-  - MySQL：建连后执行 `SET SESSION TRANSACTION READ ONLY`，会话只读由数据库强制；
-  - Oracle：每次查询前 `SET TRANSACTION READ ONLY`、查完 `rollback`，只读只覆盖该次事务；
-  - SQL Server：没有数据库级只读保护，只剩上面的语句检查（`SELECT ... INTO <表>` 这类写操作拦不住）；只跑可信 SQL。
+- `QueryTable` 的保护分两层：**构造期语句检查**对所有数据库一致——单条查询、`SELECT` / `WITH` 开头、`WITH` 的 CTE 之后必须是 `SELECT`、拒绝 `INTO OUTFILE` / `INTO DUMPFILE`（方括号标识符按 SQL Server 规则跳过）；**执行期再按真实方言检查**：
+  - SQL Server：拒绝顶层 `INTO`（`SELECT ... INTO <表>` 会建表）、`NEXT VALUE FOR`、`OPENROWSET` / `OPENQUERY`、`BULK`；查询超时由连接组件的 `timeout` 控制（`Connection.timeout`，秒）。
+  - MySQL：拒绝 `LOAD_FILE` 与 `/*! ... */` 可执行注释；`--` 只有后跟空白才是注释，`#` 是行注释；会话只读由 `SET SESSION TRANSACTION READ ONLY` 强制，每次查询结束都会 `rollback`。
+  - Oracle：每次查询前 `SET TRANSACTION READ ONLY`、查完 `rollback`，只读只覆盖该次事务。
+  - 三个方言每次查询结束都会结束事务（MySQL / SQL Server 的连接可跨轮复用，不会一直读第一轮快照）。
+  - SQL Server 没有数据库级只读保护，语句层之外的写操作仍要靠只读账号；只跑可信 SQL。
 - `password` 支持 `${变量}` 引用环境变量；读写组件的 `path` 也支持 `${变量}`，写盘类会自动建父目录。
 
 **Oracle 旧版服务器：thin / thick 模式**
