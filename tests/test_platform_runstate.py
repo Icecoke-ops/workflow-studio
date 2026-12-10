@@ -56,8 +56,11 @@ STATES = {"idle", "running", "ended", "failed", "timeout"}
 DETAIL_KEYS = {"uuid", "name", "created_at", "status", "error", "last_result"}
 DETAIL_KEY_IN_RUN = "run"
 
-# 红线比对基线：冻结的 main 合并点（run-log 批）。不在历史里就是红，不是 SKIP。
+# 红线比对区间：方案 A 那一批。6247704 = 它的基线 main 合并点，cc3189a = 它的 merge commit，
+# 两个都已冻结。用固定区间而不是 ``..HEAD``：``hooks/run_log`` 是我们的产品代码，后续批次
+# 合法改它不该触发这条「历史事实」红线。
 BASE_COMMIT = "6247704"
+BATCH_COMMIT = "cc3189a"
 
 _SERVERS = {}
 _PROOFS = {}
@@ -1013,22 +1016,35 @@ def case_flow_structure_unchanged():
 
 
 def case_engine_and_hooks_untouched():
-    """红线：engine/ 与 hooks/ 零改动（与冻结的 main 合并点比，含未提交改动）。"""
-    code, _, err = _git("cat-file", "-e", f"{BASE_COMMIT}^{{commit}}")
-    check(
-        code == 0,
-        f"基线提交 {BASE_COMMIT} 必须在历史里（红线的比对起点是冻结的 main 合并点）；"
-        f"git 说：{err.strip()[:200]}",
-    )
-    code, out, err = _git("diff", "--name-only", f"{BASE_COMMIT}..HEAD")
+    """红线（历史事实）：方案 A 那一批里 engine/ 与 hooks/ 零改动；未提交的也不许有。
+
+    比的是固定区间 ``6247704..cc3189a``，**不是**「以后谁也不许碰 hooks」——
+    ``hooks/run_log`` 是产品代码，后续批次改它是正常的。
+    """
+    for endpoint in (BASE_COMMIT, BATCH_COMMIT):
+        code, _, err = _git("cat-file", "-e", f"{endpoint}^{{commit}}")
+        check(
+            code == 0,
+            f"区间端点 {endpoint} 必须在历史里（方案 A 的基线与合并点都已冻结）；"
+            f"git 说：{err.strip()[:200]}",
+        )
+    batch = f"{BASE_COMMIT}..{BATCH_COMMIT}"
+    code, out, err = _git("diff", "--name-only", batch)
     check(code == 0, f"git diff 失败：{err.strip()[:300]}")
     changed = [line.strip() for line in out.splitlines() if line.strip()]
     bad = [path for path in changed if path.startswith(("engine/", "hooks/"))]
-    check(not bad, f"引擎与钩子不许改（红线），这些路径出现在 {BASE_COMMIT}..HEAD 里：{bad}")
+    check(
+        not bad,
+        f"方案 A 批次的红线：{batch} 里 engine/ 与 hooks/ 必须零改动（历史事实），"
+        f"实际出现：{bad}",
+    )
     code, out, err = _git("status", "--porcelain", "--", "engine", "hooks")
     check(code == 0, f"git status 失败：{err.strip()[:300]}")
     dirty = [line.strip() for line in out.splitlines() if line.strip()]
-    check(not dirty, f"engine/ 与 hooks/ 也不许有未提交改动（红线）：{dirty}")
+    check(
+        not dirty,
+        f"合并态里 engine/ 与 hooks/ 不许有未提交改动（红线）：{dirty}",
+    )
 
 
 def case_platform_does_not_import_hooks():
