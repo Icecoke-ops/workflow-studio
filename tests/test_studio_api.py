@@ -33,6 +33,7 @@ from iceengine import __version__ as ENGINE_VERSION  # noqa: E402
 from iceengine.loader import DEFAULT_DIR  # noqa: E402
 from iceengine.registry import Registry  # noqa: E402
 from studio import publish as publish_module  # noqa: E402
+from studio import runner as runner_module  # noqa: E402
 from studio import server as server_module  # noqa: E402
 from studio.contract import (  # noqa: E402
     ApiService,
@@ -118,6 +119,31 @@ def env_reader_source():
             "        return {}"
         ),
     )
+
+
+def make_dir_link(link, target):
+    """造一个指向 target 的目录链接（Windows 用 junction）；成功返回 True。"""
+    if os.name == "nt":
+        made = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return made.returncode == 0
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        return False
+    return True
+
+
+def drop_dir_link(link):
+    """摘掉目录链接本身，不碰目标。"""
+    if os.name == "nt":
+        os.rmdir(link)
+    else:
+        link.unlink()
 
 
 def env_reader_workflow(name, path, env=None):
@@ -1731,6 +1757,110 @@ def main():
             f"未知路由带大 body 仍回 404 JSON：{status} {not_found}",
         )
 
+        # 31j) rename / delete 只作用于项目里看到的条目：不跟随 junction / 符号链接
+        # 真实目录放在项目内（plugins 常用 junction 指到项目里的目录），rename 不能改名它
+        real_dir = workspace / "plugin_real"
+        real_dir.mkdir()
+        (real_dir / "keep.txt").write_text("KEEP", encoding="utf-8")
+        link = workspace / "plugin_link"
+        check(make_dir_link(link, real_dir), "应为链接 rename 用例创建目录链接")
+        status, _, body = api.json(
+            "/api/rename", {"path": "plugin_link", "new_name": "plugin_linked"}
+        )
+        check(
+            status == 200 and body["ok"] is True and body["path"] == "plugin_linked",
+            f"rename 链接条目成功：{body}",
+        )
+        check(
+            real_dir.is_dir()
+            and (real_dir / "keep.txt").read_text(encoding="utf-8") == "KEEP",
+            "rename 链接没有动真实目录的名字与内容",
+        )
+        check(
+            os.path.lexists(workspace / "plugin_linked")
+            and not os.path.lexists(workspace / "plugin_link"),
+            "链接名换成了新名字",
+        )
+
+        # 指向空目录的 junction：只摘链接，真实空目录必须还在
+        empty_real = workspace / "plugin_empty"
+        empty_real.mkdir()
+        empty_link = workspace / "plugin_empty_link"
+        check(make_dir_link(empty_link, empty_real), "应为链接 delete 用例创建目录链接")
+        status, _, body = api.json("/api/delete", {"path": "plugin_empty_link"})
+        check(status == 200 and body["ok"] is True, f"delete 空目录链接成功：{body}")
+        check(
+            not os.path.lexists(empty_link) and empty_real.is_dir(),
+            "delete 链接没有删掉它指向的真实空目录",
+        )
+
+        status, _, body = api.json("/api/delete", {"path": "plugin_linked"})
+        check(status == 200 and body["ok"] is True, f"delete 链接条目成功：{body}")
+        check(not os.path.lexists(workspace / "plugin_linked"), "链接条目已删除")
+        check(
+            (real_dir / "keep.txt").read_text(encoding="utf-8") == "KEEP",
+            "delete 链接没有删掉真实目录与内容",
+        )
+        shutil.rmtree(real_dir)
+        empty_real.rmdir()
+
+        # 父目录是越界链接时，rename / delete 仍然拒绝，且不碰链接目标
+        ops_outside = temp / "ops_outside"
+        ops_outside.mkdir()
+        (ops_outside / "victim.txt").write_text("VICTIM", encoding="utf-8")
+        escape_ops = workspace / "ops_escape"
+        check(
+            make_dir_link(escape_ops, ops_outside),
+            "应为越界 rename/delete 用例创建目录链接",
+        )
+        try:
+            status, _, body = api.json(
+                "/api/rename",
+                {"path": "ops_escape/victim.txt", "new_name": "moved.txt"},
+            )
+            check(
+                status == 200
+                and body["ok"] is False
+                and any("越出项目根" in item for item in body["errors"]),
+                f"越界链接下的 rename 被拒：{body.get('errors')}",
+            )
+            status, _, body = api.json(
+                "/api/delete", {"path": "ops_escape/victim.txt"}
+            )
+            check(
+                status == 200
+                and body["ok"] is False
+                and any("越出项目根" in item for item in body["errors"]),
+                f"越界链接下的 delete 被拒：{body.get('errors')}",
+            )
+            check(
+                (ops_outside / "victim.txt").read_text(encoding="utf-8") == "VICTIM"
+                and not (ops_outside / "moved.txt").exists(),
+                "越界链接目标里的文件原样保留",
+            )
+        finally:
+            drop_dir_link(escape_ops)
+
+        # 普通目录的 rename / delete 行为不变
+        (workspace / "plain_dir").mkdir()
+        status, _, body = api.json(
+            "/api/rename", {"path": "plain_dir", "new_name": "plain_renamed"}
+        )
+        check(
+            status == 200
+            and body["ok"] is True
+            and (workspace / "plain_renamed").is_dir()
+            and not (workspace / "plain_dir").exists(),
+            f"普通目录 rename 成功：{body}",
+        )
+        status, _, body = api.json("/api/delete", {"path": "plain_renamed"})
+        check(
+            status == 200
+            and body["ok"] is True
+            and not (workspace / "plain_renamed").exists(),
+            f"普通空目录 delete 成功：{body}",
+        )
+
         # 32) 项目 plugins：非插件目录进 skipped（source=project）；根下文件（含 zip）不参与扫描
         # 契约 §2.1：插件 = 插件根下的子目录；没有 components.py 的子目录进 skipped。
         unrelated_project = temp / "unrelated_project"
@@ -2227,7 +2357,45 @@ def main():
             stub.shutdown()
             stub.server_close()
 
-        # 37) 批 3 起不带 --serve 的 `python -m studio` 是 launcher 默认入口，
+        # 37) run 超时：子进程不退时按 RUN_TIMEOUT 收掉并回 ok:false，不挂住 Studio
+        timeout_project = temp / "timeout_project"
+        timeout_project.mkdir()
+        spawned = []
+
+        def slow_spawn(command, cwd):
+            del command, cwd
+            process = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(5)"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            spawned.append(process)
+            return process
+
+        saved_spawn = runner_module.spawn
+        saved_timeout = runner_module.RUN_TIMEOUT
+        runner_module.spawn = slow_spawn
+        runner_module.RUN_TIMEOUT = 0.5
+        try:
+            started = time.monotonic()
+            timed_out = EngineRunner(str(timeout_project)).execute(
+                "run", {"name": "timeout", "nodes": []}
+            )
+            elapsed = time.monotonic() - started
+        finally:
+            runner_module.spawn = saved_spawn
+            runner_module.RUN_TIMEOUT = saved_timeout
+        joined = " | ".join(timed_out["errors"])
+        check(
+            timed_out["ok"] is False and "超时" in joined,
+            f"超时回 ok:false 并说明原因：{joined}",
+        )
+        check(check_run(timed_out) == timed_out, "超时响应通过 check_run")
+        check(elapsed < 3, f"0.5 秒超时没有等子进程睡满 5 秒（{elapsed:.2f}s）")
+        check(spawned and spawned[0].poll() is not None, "超时后子进程已退出")
+
+        # 38) 批 3 起不带 --serve 的 `python -m studio` 是 launcher 默认入口，
         # 不再是「退出 1 并提示用 --serve」；该入口由 tests/test_launcher.py 覆盖。
         print("\nALL OK")
         return 0

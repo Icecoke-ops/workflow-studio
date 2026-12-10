@@ -7,6 +7,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -27,6 +28,10 @@ from ._child import (
 from .sanitize import sanitize
 
 _REPORT_FIELDS = ("errors", "warnings", "order")
+
+# 秒：单次 run / validate 的上限，与 wfplatform.config.RUN_TIMEOUT 对齐。
+# 没有上限的话，一个死循环节点会让 Studio 的 run 锁永久卡住。
+RUN_TIMEOUT = 300
 
 
 class EngineRunner:
@@ -72,7 +77,22 @@ class EngineRunner:
                 self._warned_job = True
                 warn_job_failed("工作流", job_error)
             log = StderrTail(process.stderr)
-            process.wait()
+            try:
+                process.wait(timeout=RUN_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                terminate(process)  # 返回前确保子进程已经退出
+                log.close()  # 先等 stderr 读完，尾巴才是完整的
+                return _sanitize_payload(
+                    _failure(
+                        command,
+                        [
+                            f"执行超时（{RUN_TIMEOUT:g} 秒），子进程已终止",
+                            *log.tail(TAIL_LINES),
+                        ],
+                        _resources(process.pid, process_usage(handle)),
+                    ),
+                    self.workspace,
+                )
             usage = process_usage(handle)
             payload = _load_result(result_path, command)
             if payload is None:

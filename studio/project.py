@@ -33,6 +33,20 @@ class Project:
             raise ProjectError(f"路径越出项目根：{rel!r}")
         return resolved
 
+    def _entry(self, parts, rel):
+        """项目里看到的那个条目本身：父目录必须在根内，末段不解析、不跟随链接。
+
+        rename / delete 只作用于条目本身，链接指向哪里都不碰目标；但经由指向根外的
+        链接（父目录）操作仍然越界，和读写接口同一口径。
+        """
+        try:
+            parent = self.root.joinpath(*parts[:-1]).resolve()
+        except OSError as exc:
+            raise ProjectError(f"无法解析路径 {rel!r}：{exc}") from None
+        if not _inside(self.root, parent):
+            raise ProjectError(f"路径越出项目根：{rel!r}")
+        return self.root.joinpath(*parts)
+
     # -- 读 --------------------------------------------------------------
     def list_dir(self, rel):
         """列一层：目录在前、文件在后，各自按 name.casefold() 排序。"""
@@ -190,13 +204,10 @@ class Project:
         if not parts:
             raise ProjectError("不能重命名项目根")
         new_name = _validate_name(new_name)
-        source = self.resolve(rel)
+        source = self._entry(parts, rel)
         if not _exists(source):
             raise ProjectError(f"不存在：{_display(parts)}")
-        try:
-            target = source.with_name(new_name)
-        except ValueError as exc:
-            raise ProjectError(f"名字不合法：{new_name!r}（{exc}）") from None
+        target = source.with_name(new_name)
         target_parts = parts[:-1] + [new_name]
         if _exists(target):
             raise ProjectError(f"目标已存在：{_display(target_parts)}")
@@ -212,16 +223,11 @@ class Project:
         parts = _rel_parts(rel)
         if not parts:
             raise ProjectError("不能删除项目根")
-        path = self.resolve(rel)
+        path = self._entry(parts, rel)
         if not _exists(path):
             raise ProjectError(f"不存在：{_display(parts)}")
         try:
-            if path.is_symlink() or not path.is_dir():
-                os.unlink(path)
-            else:
-                if any(path.iterdir()):
-                    raise ProjectError(f"目录不为空，不能删除：{_display(parts)}")
-                os.rmdir(path)
+            _remove_entry(path, _display(parts))
         except OSError as exc:
             raise ProjectError(f"删除失败 {_display(parts)}：{_reason(exc)}") from None
         return {"ok": True, "path": "/".join(parts), "errors": []}
@@ -289,7 +295,26 @@ def _inside(root, target):
 
 
 def _exists(path):
-    return path.exists() or path.is_symlink()
+    return path.exists() or path.is_symlink() or path.is_junction()
+
+
+def _remove_entry(path, display):
+    """删条目本身：链接只摘链接，普通空目录才 rmdir，其余 unlink。"""
+    if path.is_junction():
+        os.rmdir(path)  # Windows junction 只能用 rmdir 摘掉，unlink 会报权限错误
+    elif path.is_symlink():
+        try:
+            os.unlink(path)
+        except OSError:
+            if not path.is_dir():
+                raise  # 普通文件链接删不掉（被占用等）就照原样报错
+            os.rmdir(path)  # Windows 上的目录符号链接必须用 rmdir
+    elif path.is_dir():
+        if any(path.iterdir()):
+            raise ProjectError(f"目录不为空，不能删除：{display}")
+        os.rmdir(path)
+    else:
+        os.unlink(path)
 
 
 def _display(parts):
