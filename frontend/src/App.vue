@@ -11,7 +11,6 @@ import FileSyncBar from './components/FileSyncBar.vue'
 import GraphCanvas from './components/GraphCanvas.vue'
 import GroupFrame from './components/GroupFrame.vue'
 import GroupNode from './components/GroupNode.vue'
-import Inspector from './components/Inspector.vue'
 import Palette from './components/Palette.vue'
 import ProjectPanel from './components/ProjectPanel.vue'
 import TextViewer from './components/TextViewer.vue'
@@ -119,10 +118,8 @@ const LAYOUT_KEY = 'workflow-studio:layout'
 
 const layout = ref({
   leftOpen: true,
-  rightOpen: false,
   bottomOpen: true,
   leftWidth: 248,
-  rightWidth: 320,
   bottomHeight: 232,
 })
 
@@ -139,11 +136,10 @@ function loadLayout() {
   try {
     const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null')
     if (!saved || typeof saved !== 'object') return
-    for (const key of ['leftOpen', 'rightOpen', 'bottomOpen']) {
+    for (const key of ['leftOpen', 'bottomOpen']) {
       if (typeof saved[key] === 'boolean') layout.value[key] = saved[key]
     }
     layout.value.leftWidth = clampNumber(saved.leftWidth, 248, 180, 420)
-    layout.value.rightWidth = clampNumber(saved.rightWidth, 320, 220, 480)
     layout.value.bottomHeight = clampNumber(saved.bottomHeight, 232, 120, 600)
   } catch {
     // localStorage 不可用时用默认布局
@@ -160,7 +156,6 @@ function saveLayout() {
 
 function togglePanel(panel) {
   if (panel === 'left') layout.value.leftOpen = !layout.value.leftOpen
-  else if (panel === 'right') layout.value.rightOpen = !layout.value.rightOpen
   else layout.value.bottomOpen = !layout.value.bottomOpen
   saveLayout()
 }
@@ -170,14 +165,12 @@ function startResize(panel, event) {
   event.preventDefault()
   const startX = event.clientX
   const startY = event.clientY
-  const startWidth = panel === 'right' ? layout.value.rightWidth : layout.value.leftWidth
+  const startWidth = layout.value.leftWidth
   const startHeight = layout.value.bottomHeight
 
   const onMove = (moveEvent) => {
     if (panel === 'left') {
       layout.value.leftWidth = clamp(startWidth + (moveEvent.clientX - startX), 180, 420)
-    } else if (panel === 'right') {
-      layout.value.rightWidth = clamp(startWidth - (moveEvent.clientX - startX), 220, 480)
     } else {
       layout.value.bottomHeight = clamp(startHeight - (moveEvent.clientY - startY), 120, 600)
     }
@@ -1216,24 +1209,6 @@ onBeforeUnmount(() => {
         <p>从左侧资源管理器打开一个 <code>.flow</code> 文件</p>
         <p class="muted small">右键目录可以新建流程图。</p>
       </div>
-
-      <div
-        v-if="layout.rightOpen"
-        class="resize-handle resize-vertical"
-        title="拖拽调整右栏宽度"
-        @pointerdown="startResize('right', $event)"
-      />
-      <Inspector
-        v-if="layout.rightOpen"
-        :style="{ width: layout.rightWidth + 'px' }"
-        @collapse="togglePanel('right')"
-      />
-      <CollapsedRail
-        v-else
-        side="right"
-        label="智能生成"
-        @expand="togglePanel('right')"
-      />
     </main>
 
     <div
