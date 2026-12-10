@@ -1,5 +1,6 @@
 """表格读写：CSV / JSON / Excel。"""
 
+import zipfile
 from pathlib import Path
 
 from iceengine.public import expand_env
@@ -23,6 +24,22 @@ def _ensure_parent(path):
         blocked = getattr(exc, "filename", None) or parent
         reason = getattr(exc, "strerror", None) or exc
         raise ValueError(f"创建父目录失败：{parent}（{blocked}：{reason}）") from exc
+
+
+def _write_sheet(path, data, sheet, index):
+    """写一个工作表；目标已是工作簿时只替换同名 sheet，别把别的工作表整本冲掉。"""
+    import pandas as pd
+
+    target = Path(path)
+    if target.is_file():
+        if not zipfile.is_zipfile(target):
+            raise ValueError("目标不是有效的 xlsx 工作簿，无法只替换工作表")
+        with pd.ExcelWriter(
+            target, engine="openpyxl", mode="a", if_sheet_exists="replace"
+        ) as writer:
+            data.to_excel(writer, sheet_name=sheet, index=index)
+        return
+    data.to_excel(target, sheet_name=sheet, index=index)
 
 
 class LoadCSV(ReadTable):
@@ -181,7 +198,7 @@ class SaveCSV(TableIn):
 class SaveExcel(TableIn):
     name = "SaveExcel"
     title = "保存 Excel"
-    desc = "把表格写成 Excel 工作表，可指定表名"
+    desc = "把表格写成 Excel 工作表，可指定表名；同名工作表会被替换，其他工作表保留"
 
     @staticmethod
     def config_schema():
@@ -190,7 +207,7 @@ class SaveExcel(TableIn):
             "sheet": {
                 "type": "string",
                 "title": "工作表名",
-                "desc": "写入的工作表名称",
+                "desc": "写入的工作表名称；文件里已有同名表时替换它，其他表不动",
                 "default": "Sheet1",
             },
             "index": {
@@ -209,7 +226,7 @@ class SaveExcel(TableIn):
     def invoke(self, data):
         _ensure_parent(self.path)
         try:
-            data.to_excel(self.path, sheet_name=self.sheet, index=self.index)
-        except (OSError, UnicodeError) as exc:
+            _write_sheet(self.path, data, self.sheet, self.index)
+        except (OSError, UnicodeError, ValueError) as exc:
             _fail_write(self.path, exc)
         return {}

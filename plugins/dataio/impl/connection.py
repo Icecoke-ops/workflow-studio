@@ -133,6 +133,17 @@ def _init_oracle_thick(oracledb):
     _thick_initialized = True
 
 
+def _configure_oracledb(oracledb):
+    """关闭 LOB 惰性读取：26.x 已移除 ``Connection.fetch_lobs``，只能改全局默认。
+
+    不改的话 CLOB/BLOB 以 locator 返回，查询后的 rollback 会让 locator 读不出内容，
+    落盘就变成对象 repr。
+    """
+    defaults = getattr(oracledb, "defaults", None)
+    if defaults is not None and hasattr(defaults, "fetch_lobs"):
+        defaults.fetch_lobs = False
+
+
 class _ConnectBase(Component):
     label = ""
     dialect = ""
@@ -226,13 +237,13 @@ class ConnectOracle(_ConnectBase):
         import oracledb
 
         _init_oracle_thick(oracledb)
+        _configure_oracledb(oracledb)
         connection = oracledb.connect(
             user=self.user,
             password=self.password,
             dsn=self.target,
             tcp_connect_timeout=self.timeout,
         )
-        connection.fetch_lobs = False
         connection.call_timeout = self.timeout * 1000
         return connection
 

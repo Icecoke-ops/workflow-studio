@@ -164,6 +164,24 @@ def case_save_excel_creates_parent_dir():
     check(list(back["a"]) == [1, 2], f"回读数据不对：{back['a'].tolist()}")
 
 
+def case_save_excel_keeps_other_sheets():
+    """写同名 sheet 只替换它自己，工作簿里的其他 sheet 不能被整本冲掉。"""
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
+        path = Path(tmp) / "book.xlsx"
+        _write_workbook(path)
+        invoke(
+            get_registry(),
+            "dataio",
+            "SaveExcel",
+            {"path": str(path), "sheet": "First"},
+            data=pd.DataFrame({"a": [9, 8, 7]}),
+        )
+        sheets = pd.read_excel(path, sheet_name=None)
+    check(set(sheets) == {"First", "Second"}, f"工作表集合变了：{sorted(sheets)}")
+    check(list(sheets["First"]["a"]) == [9, 8, 7], "同名工作表应被替换")
+    check(list(sheets["Second"]["b"]) == [3, 4], "其他工作表不能被覆盖")
+
+
 def _assert_parent_create_fails(component, filename):
     """中间段是文件时建目录失败：报「创建父目录失败」并带出错的那段路径。"""
     with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
@@ -353,6 +371,25 @@ def case_query_ends_transaction_on_error():
     check(cursor.closed, "失败也要关闭游标")
 
 
+def case_oracle_fetch_lobs_default():
+    """oracledb 26 的 Connection 已没有 fetch_lobs，只能改 defaults。"""
+    get_registry()
+    from dataio.impl.connection import _configure_oracledb
+
+    import oracledb
+
+    _configure_oracledb(oracledb)
+    check(oracledb.defaults.fetch_lobs is False, "应关闭 LOB 惰性读取（真实驱动）")
+
+    class _FakeOracle:
+        class defaults:
+            fetch_lobs = True
+
+    _configure_oracledb(_FakeOracle)
+    check(_FakeOracle.defaults.fetch_lobs is False, "假驱动也应被关闭")
+    _configure_oracledb(object())  # 没有 defaults 的极老驱动不能崩
+
+
 CASES = [
     ("LoadCSV 正常读取", case_load_csv_plain),
     ("LoadCSV 自定义分隔符", case_load_csv_sep),
@@ -363,6 +400,7 @@ CASES = [
     ("SaveCSV 空输出被接受且回读一致", case_save_csv_empty_output),
     ("SaveCSV 父目录不存在时自建并回读一致", case_save_csv_creates_parent_dir),
     ("SaveExcel 父目录不存在时自建并回读一致", case_save_excel_creates_parent_dir),
+    ("SaveExcel 只替换同名 sheet，其他 sheet 保留", case_save_excel_keeps_other_sheets),
     ("SaveCSV 建目录失败报「创建父目录失败」并带路径", case_save_csv_create_parent_fails),
     ("SaveExcel 建目录失败报「创建父目录失败」并带路径", case_save_excel_create_parent_fails),
     ("${workspace} 展开后能读到 CSV", case_workspace_expanded),
@@ -371,6 +409,7 @@ CASES = [
     ("SQL Server 探活后回滚隐式事务", case_alive_sqlserver_rolls_back),
     ("QueryTable 成功后结束事务并关游标", case_query_ends_transaction_on_success),
     ("QueryTable 失败也结束事务并关游标", case_query_ends_transaction_on_error),
+    ("Oracle 关闭 LOB 惰性读取", case_oracle_fetch_lobs_default),
 ]
 
 
