@@ -1,7 +1,7 @@
 """运行平台侧「运行记录」接口与保留策略的契约测试（提案 §3 + docs/CONTRACT.md §10）。
 
 只按契约写，不按 platform 当前实现写：接口形状、错误口径、读出口脱敏、保留（90 天 /
-最多 5000 份）都按契约断言；实现没到位就 SKIP 并写清在等谁。
+最多 5000 份）都按契约断言；实现不符就红，不再把缺失当 SKIP。
 
 本插件最终口径（外部约定，别按 Studio 那套写）：
 - 一次运行一个文件 ``<RUNS_DIR>/<run_id>.json``，内容是一条 §10 记录；
@@ -46,7 +46,6 @@ from _harness import (
     plugin_source,
     port_open,
     run_cases,
-    skip,
     wait_until,
     write_zip,
 )
@@ -289,15 +288,8 @@ def _put(record, directory):
 
 
 def _runs_api():
-    """确认 /runs 接口已交付：没交付 → SKIP（写明等谁），交付了才断言形状。"""
-    uuid = _graph()
-    status, raw = _request("GET", f"/api/graphs/{uuid}/runs")
-    if status == 404 and "接口不存在" in raw:
-        skip(
-            "等 platform 属主交付 GET /api/graphs/<uuid>/runs（提案 §3）；"
-            "当前平台对这个路径回 404「接口不存在」，一条运行记录接口断言都没验过"
-        )
-    return uuid
+    """/runs 已交付（wfplatform/routes.py 的 GET /api/graphs/{graph_uuid}/runs），这里只准备一张图。"""
+    return _graph()
 
 
 def _leaks(value, home=None):
@@ -608,12 +600,6 @@ def case_graph_delete_removes_runs():
 def case_retention_days_and_files():
     """保留：删掉超 90 天的整份文件，并按份数只留最近 5000 份。"""
     uuid = _runs_api()
-    hook = PLATFORM_ROOT / "hooks" / "run_log"
-    if not hook.is_dir():
-        skip(
-            "等 hook 属主交付 hooks/run_log/：这条要靠一次真运行触发 manager 的保留清理，"
-            "图初始化就要挂这个钩子"
-        )
     meta = _graph_ready(uuid)
     check(
         meta["status"] == "ready",
