@@ -241,6 +241,118 @@ def case_undefined_env_fails():
         )
 
 
+# ---- 数据库连接 / 查询：只读事务必须在本轮结束 -------------------------
+
+class _FakeCursor:
+    """只够 QueryTable 用的假游标：execute 后给出列名与行。"""
+
+    def __init__(self, rows=((1,),), error=None):
+        self.description = None
+        self.rows = list(rows)
+        self.error = error
+        self.closed = False
+
+    def execute(self, sql):
+        if self.error is not None:
+            raise self.error
+        self.description = [("value",)]
+        return len(self.rows)
+
+    def fetchall(self):
+        return list(self.rows)
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeRaw:
+    """驱动连接的最小替身：只统计 rollback，不连真库。"""
+
+    def __init__(self, cursor):
+        self.cursor_handle = cursor
+        self.rollbacks = 0
+
+    def cursor(self):
+        return self.cursor_handle
+
+    def rollback(self):
+        self.rollbacks += 1
+
+    def ping(self, *args, **kwargs):
+        pass
+
+
+class _FakeDb:
+    """QueryTable 眼里的连接对象：记录 begin/end 的调用顺序。"""
+
+    def __init__(self, cursor):
+        self.label = "MySQL"
+        self.timeout = 15
+        self._cursor = cursor
+        self.calls = []
+
+    def cursor(self):
+        self.calls.append("cursor")
+        return self._cursor
+
+    def begin_read_only(self, cursor):
+        self.calls.append("begin")
+
+    def end_read_only(self):
+        self.calls.append("end")
+
+
+def case_read_only_transaction_rolls_back():
+    """MySQL / SQL Server / Oracle 的只读查询都必须回滚，别把事务留给下一轮。"""
+    get_registry()  # 插件根挂上 sys.path 后才能直接 import 插件模块
+    from dataio.impl.connection import Connection
+
+    for dialect in ("mysql", "sqlserver", "oracle"):
+        raw = _FakeRaw(_FakeCursor())
+        Connection(raw, dialect, "h:1/db", 15, dialect).end_read_only()
+        check(raw.rollbacks == 1, f"{dialect}: 结束只读必须回滚，实际 {raw.rollbacks} 次")
+
+
+def case_alive_sqlserver_rolls_back():
+    """SQL Server 的 SELECT 1 探活会开隐式事务，探活后要立刻回滚。"""
+    get_registry()
+    from dataio.impl.connection import Connection
+
+    raw = _FakeRaw(_FakeCursor())
+    connection = Connection(raw, "SQL Server", "h:1/db", 15, "sqlserver")
+    check(connection.alive() is True, "假驱动应探活成功")
+    check(raw.rollbacks == 1, f"探活后应回滚隐式事务，实际 {raw.rollbacks} 次")
+    check(raw.cursor_handle.closed, "探活游标应关闭")
+
+
+def case_query_ends_transaction_on_success():
+    get_registry()
+    from dataio.impl.query import QueryTable
+
+    cursor = _FakeCursor(rows=((1,), (2,)))
+    db = _FakeDb(cursor)
+    result = QueryTable({"sql": "SELECT 1"}).invoke(db)
+    check(list(result["table"]["value"]) == [1, 2], f"查询结果不对：{result['table']}")
+    check(db.calls == ["cursor", "begin", "end"], f"调用顺序不对：{db.calls}")
+    check(cursor.closed, "查询结束应关闭游标")
+
+
+def case_query_ends_transaction_on_error():
+    get_registry()
+    from dataio.impl.query import QueryTable
+
+    cursor = _FakeCursor(error=RuntimeError("boom"))
+    db = _FakeDb(cursor)
+    expect_raises(
+        ValueError,
+        lambda: QueryTable({"sql": "SELECT 1"}).invoke(db),
+        "查询 MySQL 失败",
+        "boom",
+    )
+    check(db.calls == ["cursor", "begin", "end"], f"失败也要结束事务：{db.calls}")
+    check(cursor.closed, "失败也要关闭游标")
+
+
 CASES = [
     ("LoadCSV 正常读取", case_load_csv_plain),
     ("LoadCSV 自定义分隔符", case_load_csv_sep),
@@ -255,6 +367,10 @@ CASES = [
     ("SaveExcel 建目录失败报「创建父目录失败」并带路径", case_save_excel_create_parent_fails),
     ("${workspace} 展开后能读到 CSV", case_workspace_expanded),
     ("未定义变量导致执行失败且提示变量名", case_undefined_env_fails),
+    ("三个方言的只读查询都会回滚事务", case_read_only_transaction_rolls_back),
+    ("SQL Server 探活后回滚隐式事务", case_alive_sqlserver_rolls_back),
+    ("QueryTable 成功后结束事务并关游标", case_query_ends_transaction_on_success),
+    ("QueryTable 失败也结束事务并关游标", case_query_ends_transaction_on_error),
 ]
 
 

@@ -31,6 +31,8 @@ class Connection:
                 cursor = self._raw.cursor()
                 try:
                     cursor.execute("SELECT 1")
+                    # pyodbc 默认 autocommit=False：探活语句也会开隐式事务，顺手收掉
+                    self._raw.rollback()
                 finally:
                     cursor.close()
         except Exception:
@@ -43,11 +45,16 @@ class Connection:
             cursor.execute("SET TRANSACTION READ ONLY")
 
     def end_read_only(self):
-        if self.dialect == "oracle":
-            try:
-                self._raw.rollback()
-            except Exception:
-                pass
+        """结束本轮查询的事务：三个方言都要回滚。
+
+        pymysql / pyodbc 默认 ``autocommit=False``，SELECT 会开事务；不回滚的话同一
+        连接被下一轮 ``run_once`` 复用时，MySQL（REPEATABLE READ）会一直读第一轮
+        的快照，SQL Server 则把未提交事务和锁留在库上。
+        """
+        try:
+            self._raw.rollback()
+        except Exception:
+            pass
 
     def close(self):
         self._raw.close()
