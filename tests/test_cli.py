@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from engine.cli import _force_utf8, main as cli_main
+from engine import cli as cli_mod
 
 from _harness import (
     DEMO_WORKFLOW,
@@ -591,6 +592,129 @@ def case_lenient_conflict_still_hard():
     check(str(dir_b.resolve()) not in err, f"冲突文案不能含宿主机目录：{err!r}")
 
 
+def case_double_dash_rejects_options():
+    """契约 §7 的 `--` 三条语义：
+
+    1. `--` 之后只转义位置参数，-p / -e 跟在 `--` 之后是用法错误（rc2），
+       不能被静默忽略、也不能被当成位置参数吞掉；
+    2. `--` 放到子命令之前同样是用法错误（rc2）；
+    3. `--` 仍能把以 - 开头的位置参数转义出来（一刀切禁用也是错的）。
+
+    这些用例都红在 argv 解析，不在目录内容，所以临时目录 mkdir 出来即可，不用写插件。
+    """
+    with tempfile.TemporaryDirectory(prefix="engine_cli_dashdash_") as tmp:
+        escaped_dir = Path(tmp) / "escaped_plugins"
+        escaped_dir.mkdir()
+        # (说明, argv, stderr 必须出现的片段)；rc2 + usage 是所有用例的公共断言。
+        cases = [
+            (
+                "plugins 后 -- -p",
+                ["-p", PLUGINS, "plugins", "--", "-p", str(escaped_dir)],
+                ("unrecognized arguments",),
+            ),
+            (
+                "run 后 -- -e",
+                ["-p", PLUGINS, "run", DEMO, "--", "-e", "A=1"],
+                ("unrecognized arguments",),
+            ),
+            (
+                "validate 后 -- -p",
+                ["-p", PLUGINS, "validate", DEMO, "--", "-p", str(escaped_dir)],
+                ("unrecognized arguments",),
+            ),
+            (
+                "run 后 -- -p=",
+                ["-p", PLUGINS, "run", "--", "-p=" + PLUGINS, DEMO],
+                # 报的多余参数是 DEMO（-p 被 `--` 转义成位置参数后，DEMO 才是多出来的那个），
+                # 说明这是局部多余参数，而不是整个 argv 被拒绝。
+                ("unrecognized arguments", DEMO),
+            ),
+            (
+                "-- 在子命令前",
+                ["-p", PLUGINS, "--", "validate", DEMO],
+                ("invalid choice",),
+            ),
+            (
+                "-- 在最前",
+                ["--", "validate"],
+                ("invalid choice",),
+            ),
+        ]
+        results = [(label, markers, call_cli(argv)) for label, argv, markers in cases]
+        # 阳性对照组：切到临时目录跑，保证 -x.json 一定不存在，读取失败与工作目录无关。
+        previous = os.getcwd()
+        os.chdir(tmp)
+        try:
+            escaped = call_cli(["-p", PLUGINS, "run", "--", "-x.json"])
+        finally:
+            os.chdir(previous)
+    for label, markers, (code, out, err) in results:
+        check(code == 2, f"{label} 应 rc2，实际 {code}；stdout：{out!r}")
+        check("usage:" in err, f"{label} 应报用法错误（argparse usage）：{err!r}")
+        for marker in markers:
+            check(marker in err, f"{label} 的 stderr 应含 {marker!r}：{err!r}")
+    check(
+        escaped[0] == 1,
+        f"`--` 转义的位置参数应进入读取阶段（exit 1），实际 {escaped[0]}；"
+        f"stderr：{escaped[2]!r}",
+    )
+    check(
+        "[读取失败]" in escaped[2],
+        f"stderr 缺少 [读取失败]，-- 没能把 -x.json 转义成位置参数：{escaped[2]!r}",
+    )
+    check(
+        "-x.json" in escaped[2],
+        f"报错应指向被转义的位置参数 -x.json：{escaped[2]!r}",
+    )
+
+
+def case_long_option_spellings():
+    """契约 §7：--plugins-dir / --env 长写法与 -p / -e 短写法等价。"""
+    before = call_cli(["--plugins-dir", PLUGINS, "plugins"])
+    after = call_cli(["plugins", "--plugins-dir", PLUGINS])
+    check(
+        before[0] == 0,
+        f"--plugins-dir 写在子命令前应 exit 0，实际 {before[0]}；stderr：{before[2]!r}",
+    )
+    check(
+        after[0] == 0,
+        f"--plugins-dir 写在子命令后应 exit 0，实际 {after[0]}；stderr：{after[2]!r}",
+    )
+    check(before[1] == after[1], "--plugins-dir 前后两种写法的输出应一致")
+    check(
+        "dataio" in before[1],
+        f"--plugins-dir 指定的目录应被扫描到：{before[1]!r}",
+    )
+    with env_guard(), tempfile.TemporaryDirectory(prefix="engine_cli_env_") as tmp:
+        _write_env_probe(tmp)
+        wf = _env_probe_workflow(tmp, "envlong")
+        # --plugins-dir 与 --env 都用长写法：插件探针从 tmp 加载，A 只能来自 --env。
+        code, out, err = call_cli(
+            ["--plugins-dir", tmp, "run", "--env", "A=1", str(wf)]
+        )
+        dump = _read_env_dump(out) if "ENVDUMP " in out else {}
+    check(code == 0, f"--env 长写法应 exit 0，实际 {code}；stderr：{err!r}")
+    check(
+        dump.get("A") == "1",
+        f"--env A=1 没有生效，实际 A={dump.get('A')!r}",
+    )
+
+
+def case_missing_default_dir_is_silent():
+    """安装成 wheel 后没有仓库级 plugins/：默认目录缺失不应告警，只加载内置 std。"""
+    original = cli_mod.DEFAULT_DIR
+    with tempfile.TemporaryDirectory(prefix="engine_cli_default_") as tmp:
+        cli_mod.DEFAULT_DIR = Path(tmp) / "no_such_plugins"
+        try:
+            code, out, err = call_cli(["plugins"])
+        finally:
+            cli_mod.DEFAULT_DIR = original
+    check(code == 0, f"默认目录缺失时 plugins 应 exit 0，实际 {code}；stderr：{err!r}")
+    check(err == "", f"默认目录缺失不应打印警告：{err!r}")
+    check("std" in out, f"内置 std 应始终加载：{out!r}")
+    check("dataio" not in out, f"默认目录缺失时不应加载仓库插件：{out!r}")
+
+
 CASES = [
     ("_force_utf8 调用 reconfigure(utf-8, replace)", case_force_utf8_reconfigure),
     ("_force_utf8 对没有 reconfigure 的流不抛异常", case_force_utf8_without_reconfigure),
@@ -617,6 +741,9 @@ CASES = [
     ("--json 旧参数与 plugins --json-out 均 rc2", case_json_flag_rejected),
     ("--lenient 缺 __init__.py：严格 rc1 / 宽容 rc0", case_lenient_bad_plugin),
     ("--lenient 同名冲突仍 rc1 且文案无绝对路径", case_lenient_conflict_still_hard),
+    ("-- 语义：后置 -p/-e 与前置 -- 均 rc2，位置参数仍可转义", case_double_dash_rejects_options),
+    ("--plugins-dir / --env 长写法与短写法等价", case_long_option_spellings),
+    ("默认插件目录缺失时不告警（wheel 安装态）", case_missing_default_dir_is_silent),
 ]
 
 

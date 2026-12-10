@@ -223,7 +223,7 @@ def _add_common_args(parser):
     """-p / -e / --hook：写在子命令前后都要生效，所以每个 parser 都挂一份。"""
     parser.add_argument(
         "-p", "--plugins-dir", action="append", metavar="DIR",
-        help="插件根目录（存放插件子目录），可重复指定；默认扫描工程 plugins/",
+        help="插件根目录（存放插件子目录），可重复指定；源码检出时默认扫描工程 plugins/",
     )
     parser.add_argument(
         "-e", "--env", action="append", metavar="KEY=VALUE",
@@ -311,8 +311,11 @@ def main(argv=None):
     os.environ.update(startup_env)
 
     try:
+        # 源码检出时默认扫仓库的 plugins/；安装成 wheel 后没有这个目录，
+        # 就只加载内置 std 和显式 -p 指定的插件根，不打印误导性的缺目录警告。
+        default_dirs = [DEFAULT_DIR] if DEFAULT_DIR.is_dir() else []
         registry = Registry().load(
-            DEFAULT_DIR, *args.plugins_dir, strict=not args.lenient
+            *default_dirs, *args.plugins_dir, strict=not args.lenient
         )
     except WorkflowError as exc:
         print(f"[插件加载失败] {exc}", file=sys.stderr)
