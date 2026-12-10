@@ -12,6 +12,7 @@ from search.impl.space import genome_key, format_value
 
 
 METRICS = ("r2", "neg_rmse", "neg_mae", "mape")
+FAILURE_SAMPLES = 3  # 全失败时附上前几次原因，别只报一个次数
 
 
 def common_config_schema():
@@ -80,6 +81,7 @@ class _SearchBase(Component):
         self.cache = {}
         self.history = []
         self.failures = 0
+        self.failure_reasons = []
         self.best_score = -math.inf
         self.best_params = None
         self.best_model = None
@@ -132,6 +134,7 @@ class _SearchBase(Component):
         self.cache = {}
         self.history = []
         self.failures = 0
+        self.failure_reasons = []
         self.best_score = -math.inf
         self.best_params = None
         self.best_model = None
@@ -150,8 +153,11 @@ class _SearchBase(Component):
             value = metric_score(self.metric, self.y_valid, prediction)
             if math.isfinite(value):
                 score = float(value)
-        except Exception:
+        except Exception as exc:
             self.failures += 1
+            if len(self.failure_reasons) < FAILURE_SAMPLES:
+                reason = f"{type(exc).__name__}: {exc}"
+                self.failure_reasons.append(reason[:200])
         self.cache[key] = score
         if score > self.best_score:
             self.best_score = score
@@ -181,9 +187,12 @@ class _SearchBase(Component):
 
     def _result(self):
         if self.best_model is None or self.best_params is None:
+            detail = ""
+            if self.failure_reasons:
+                detail = "；前几次失败：" + "；".join(self.failure_reasons)
             raise ValueError(
                 "所有候选参数都训练失败"
-                f"（失败 {self.failures} 次）；请检查模型参数空间与数据"
+                f"（失败 {self.failures} 次）{detail}；请检查模型参数空间与数据"
             )
         best_params = pd.DataFrame(
             {

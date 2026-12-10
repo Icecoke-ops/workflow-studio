@@ -54,6 +54,13 @@ class EmptySpaceModel(LinearModel):
         return {}
 
 
+class ExplodingModel(LinearModel):
+    """with_params 一定失败：用来验证"全失败"时要把原因带出来。"""
+
+    def with_params(self, **params):
+        raise RuntimeError("参数组合不可训练")
+
+
 def _data():
     x = np.linspace(0.0, 1.0, 40).reshape(-1, 1)
     y = (3.0 * x[:, 0] + 2.0).reshape(-1, 1)
@@ -246,6 +253,38 @@ def case_empty_space_rejected():
     )
 
 
+def case_all_failures_report_reason():
+    """所有候选都失败时，错误里要带真实原因，不能只剩一个次数。"""
+    x, y = _data()
+    component = _component(
+        "GeneticSearch",
+        {
+            "population": 4,
+            "generations": 2,
+            "crossover_rate": 0.8,
+            "mutation_rate": 0.2,
+            "mutation_scale": 0.2,
+            "elite": 1,
+            "metric": "r2",
+            "seed": 1,
+            "max_seconds": 0,
+        },
+    )
+    expect_raises(
+        ValueError,
+        lambda: component.invoke(
+            model=ExplodingModel(),
+            x_train=x,
+            y_train=y,
+            x_valid=x,
+            y_valid=y,
+        ),
+        "所有候选参数都训练失败",
+        "RuntimeError",
+        "参数组合不可训练",
+    )
+
+
 def case_check_search_space():
     good = check_search_space(
         {
@@ -387,6 +426,7 @@ CASES = [
     ("search 工作流端口类型可校验", case_search_workflow_validates),
     ("不支持的模型明确报错", case_unsupported_model),
     ("空参数空间明确报错", case_empty_space_rejected),
+    ("所有候选失败时带上真实原因", case_all_failures_report_reason),
     ("参数空间校验规则", case_check_search_space),
 ]
 
