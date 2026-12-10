@@ -230,7 +230,18 @@ class Manager:
             with self._lock:
                 if graph.removed:
                     raise NotFound("图不存在")
-                if graph.status in ("pending", "initializing"):
+                # 「正在初始化」只认真的有在途初始化：重启后 restored 图的初始
+                # status 也是 pending，但此时没有 worker、也没有 init 线程
+                # （worker is None、init_started 为假），不能当成「正在初始化」——
+                # 否则重启后 pending 图永远 409。
+                # ready 图不算：初始化已结束（init_started 只是停在 True 上），
+                # 重起初始化正是这个接口的常规用法。
+                in_flight = graph.status == "initializing" or (
+                    graph.status != "ready"
+                    and graph.worker is not None
+                    and graph.init_started
+                )
+                if in_flight:
                     raise GraphError("图正在初始化")
                 worker, graph.worker = graph.worker, None
                 graph.status = "pending"
