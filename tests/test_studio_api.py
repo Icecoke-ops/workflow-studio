@@ -869,7 +869,7 @@ def main():
         (probe_plugin / "__init__.py").write_text("", encoding="utf-8")
         (probe_plugin / "components.py").write_text(
             "import os\n\n"
-            "from engine.api import Component\n\n"
+            "from engine.public import Component\n\n"
             "PLUGIN_NAME = 'probe'\n"
             "PLUGIN_VERSION = '0.1'\n"
             "PLUGIN_TITLE = '透传探针'\n\n\n"
@@ -1083,7 +1083,7 @@ def main():
         (project_root / "rel_marker.txt").write_text(marker + "\n", encoding="utf-8")
         (rel_plugin / "__init__.py").write_text("", encoding="utf-8")
         (rel_plugin / "components.py").write_text(
-            "from engine.api import Component, expand_env\n\n"
+            "from engine.public import Component, expand_env\n\n"
             "PLUGIN_NAME = 'relprobe'\n"
             "PLUGIN_VERSION = '0.1'\n"
             "PLUGIN_TITLE = '启动目录探针'\n\n\n"

@@ -1,7 +1,6 @@
 """插件内的 sklearn 模型对象，作为 ``std_1.0@model`` 的载体。"""
 
-from engine.api import PredictorModel
-from engine.stdtypes import check_array
+from engine.public import PredictorModel, check_array
 
 
 class SklearnModel(PredictorModel):

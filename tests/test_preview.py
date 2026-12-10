@@ -113,7 +113,7 @@ def case_detail_ndarray():
 
 
 def case_detail_model():
-    from engine.api import PredictorModel
+    from engine.public import PredictorModel
 
     class DemoPredictor(PredictorModel):
         def predict(self, frame):

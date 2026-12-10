@@ -103,7 +103,7 @@ _PLUGIN_SOURCE = '''\
 import shutil
 from pathlib import Path
 
-from engine.api import Component
+from engine.public import Component
 
 PLUGIN_NAME = "rlg"
 PLUGIN_VERSION = "1.0"

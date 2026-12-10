@@ -1,7 +1,6 @@
 """5 个回归模型组件：一个模型一个组件，不做「下拉选模型」。"""
 
-from engine.api import Component
-from engine.stdtypes import check_array
+from engine.public import Component, check_array
 from ml.impl.model import SklearnModel
 
 

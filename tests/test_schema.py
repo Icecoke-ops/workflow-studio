@@ -293,7 +293,7 @@ def case_output_schema_errors():
 # ---- 加载时校验：临时插件把 schema 写错，Registry.load 要抛 SchemaError ----
 
 _BAD_PLUGIN_SOURCE = '''\
-from engine.api import Component
+from engine.public import Component
 
 PLUGIN_NAME = "%(name)s"
 PLUGIN_VERSION = "1.0"

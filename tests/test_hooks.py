@@ -72,7 +72,7 @@ BEFORE_EXECUTION_EVENTS = {
 # ---------------------------------------------------------------------------
 
 _PLUGIN_SOURCE = '''\
-from engine.api import Component, PredictorModel
+from engine.public import Component, PredictorModel
 
 PLUGIN_NAME = "hk1"
 PLUGIN_VERSION = "1.0"

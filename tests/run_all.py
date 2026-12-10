@@ -1,9 +1,11 @@
 """逐个运行 tests/test_*.py 并汇总。
 
 直接运行：python tests/run_all.py
+按模块跑：python tests/run_all.py --only engine|studio|platform（可重复）
 全部通过 exit 0，有失败 exit 1。
 """
 
+import argparse
 import importlib.util
 import sys
 import traceback
@@ -13,6 +15,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent
 
 ORDER = [
+    "test_boundaries.py",
     "test_typeid.py",
     "test_schema.py",
     "test_env.py",
@@ -27,12 +30,56 @@ ORDER = [
     "test_eval.py",
     "test_cli.py",
     "test_preview.py",
-    "test_contract.py",
+    "test_serialize.py",
+    "test_hooks.py",
+    "test_run_log.py",
     "test_standalone.py",
+    "test_contract.py",
     "test_frontend.py",
     "test_studio_api.py",
     "test_launcher.py",
+    "test_platform_routes.py",
+    "test_platform_runs.py",
+    "test_platform_runstate.py",
+    "test_platform_shapes.py",
 ]
+
+# --only 的模块分组；边界测试是公共门禁，任何分组都跑。
+GROUPS = {
+    "engine": {
+        "test_typeid.py",
+        "test_schema.py",
+        "test_env.py",
+        "test_loader.py",
+        "test_workflow.py",
+        "test_runner.py",
+        "test_dataio.py",
+        "test_table.py",
+        "test_dataset.py",
+        "test_feature.py",
+        "test_ml.py",
+        "test_eval.py",
+        "test_cli.py",
+        "test_preview.py",
+        "test_serialize.py",
+        "test_hooks.py",
+        "test_run_log.py",
+        "test_standalone.py",
+    },
+    "studio": {
+        "test_contract.py",
+        "test_frontend.py",
+        "test_studio_api.py",
+        "test_launcher.py",
+    },
+    "platform": {
+        "test_platform_routes.py",
+        "test_platform_runs.py",
+        "test_platform_runstate.py",
+        "test_platform_shapes.py",
+    },
+}
+ALWAYS = {"test_boundaries.py"}
 
 
 def load_test_module(path, index):
@@ -50,13 +97,42 @@ def collect_files():
     return files + extra
 
 
-def main():
+def _select(files, only):
+    """按 --only 过滤；未归组的新测试始终运行，避免悄悄漏测。"""
+    if not only:
+        return files
+    mapped = set(ALWAYS)
+    for group in GROUPS.values():
+        mapped |= group
+    selected = set(ALWAYS)
+    for group in only:
+        selected |= GROUPS[group]
+    unmapped = [path.name for path in files if path.name not in mapped]
+    if unmapped:
+        print(f"[提示] 这些测试还没归组，--only 下仍会运行：{unmapped}")
+    return [
+        path
+        for path in files
+        if path.name in selected or path.name in unmapped
+    ]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="运行测试套件")
+    parser.add_argument(
+        "--only",
+        action="append",
+        choices=sorted(GROUPS),
+        help="只跑某个模块的测试；可重复，例如 --only engine --only studio",
+    )
+    args = parser.parse_args(argv)
+
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     if str(TESTS_DIR) not in sys.path:
         sys.path.insert(0, str(TESTS_DIR))
 
-    files = collect_files()
+    files = _select(collect_files(), args.only or [])
     if not files:
         print("没有找到任何 test_*.py")
         return 1

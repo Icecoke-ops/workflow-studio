@@ -2,7 +2,7 @@
 
 import os
 
-from engine.api import Component, expand_env
+from engine.public import Component, expand_env
 
 _thick_initialized = False
 

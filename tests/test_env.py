@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.api import expand_env
+from engine.public import expand_env
 from engine.env import parse_pairs
 
 from _harness import RUN_ID_RE, check, env_guard, expect_raises, run_cases

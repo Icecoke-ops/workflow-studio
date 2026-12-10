@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 import engine
-from engine.api import Component, PredictorModel, expand_env
+from engine.public import Component, PredictorModel, expand_env
 
 _MAGIC = "workflow-studio.model"
 

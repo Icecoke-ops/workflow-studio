@@ -37,7 +37,7 @@ _PROBE = {}
 _PLUGIN_SOURCE = '''\
 import os
 
-from engine.api import Component
+from engine.public import Component
 
 PLUGIN_NAME = "sh1"
 PLUGIN_VERSION = "1.0"

@@ -23,7 +23,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from engine import __version__ as ENGINE_VERSION
-from engine.api import PredictorModel
+from engine.public import PredictorModel
 from engine.registry import Registry
 
 from _harness import (

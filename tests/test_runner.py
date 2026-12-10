@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.api import PredictorModel
+from engine.public import PredictorModel
 from engine.errors import ExecutionError
 from engine.registry import Registry
 from engine.runner import run
@@ -31,7 +31,7 @@ from _harness import (
 
 
 _RUNNER_SOURCE = '''\
-from engine.api import Component, PredictorModel
+from engine.public import Component, PredictorModel
 
 PLUGIN_NAME = "rnp1"
 PLUGIN_VERSION = "1.0"

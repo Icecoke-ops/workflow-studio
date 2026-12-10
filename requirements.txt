@@ -1,22 +1,16 @@
-# 完整开发环境（Studio 调试 + 官方示例插件）的第三方依赖。
-# 引擎本身零第三方依赖：只把 engine/ 拷走，什么都不用装就能跑命令行。
-# 各官方插件的依赖另见 plugins/<插件>/requirements.txt。
+# 开发 / 示例环境：Studio 调试钩子 + 官方参考插件需要的第三方包。
+#
+# 引擎本身零第三方依赖，`pip install .` 只会装 workflow-engine，不会读这个文件。
+# 每个插件/钩子的依赖以各自目录的 requirements.txt 为准；这里按模块引进来，
+# 再把实测过的数据库驱动锁到具体版本（插件声明保持未锁定，引擎只检查是否安装）。
+-r hooks/http_debug/requirements.txt
+-r plugins/dataio/requirements.txt
+-r plugins/dataset/requirements.txt
+-r plugins/eval/requirements.txt
+-r plugins/feature/requirements.txt
+-r plugins/ml/requirements.txt
+-r plugins/table/requirements.txt
 
-# Studio 的调试钩子（hooks/http_debug）用它提供 WebSocket 服务。
-# 锁在实测过的 16.0：钩子直接用的是它的底层 API（ServerProtocol / ServerConnection），
-# 升大版本前必须重新实测，不要让 pip 自动跨大版本。
-websockets==16.0
-
-# 官方示例插件
-pandas
-numpy
-openpyxl
-scikit-learn
-joblib
-
-# dataio 的数据库组件（Oracle / MySQL / SQL Server），锁在实测过的版本。
-# pyodbc 还需要系统里有 ODBC 驱动（Windows 上装 "ODBC Driver 17 for SQL Server"）；
-# oracledb 用 thin 模式，不需要 Oracle 客户端。
 oracledb==26.2.0
 PyMySQL==1.2.4
 pyodbc==5.3.0

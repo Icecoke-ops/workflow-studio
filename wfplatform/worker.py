@@ -23,9 +23,13 @@ import sys
 import threading
 from pathlib import Path
 
-from engine import runner, serialize
-from engine.errors import ValidationFailed
-from engine.registry import Registry
+from engine.public import (
+    Registry,
+    ValidationFailed,
+    prepare,
+    run_once,
+    serialize,
+)
 
 from . import config, redact
 
@@ -312,7 +316,7 @@ def _load(base_dir, workspace, extra_env=None):
         registry = (
             Registry().load(plugins_dir) if plugins_dir.is_dir() else Registry().load()
         )
-        return runner.prepare(
+        return prepare(
             registry, raw, cli_env=cli_env or None, hook_path=hook_path
         )
     except ValidationFailed as exc:
@@ -326,11 +330,11 @@ def _load(base_dir, workspace, extra_env=None):
 def _run(protocol, execution, run_id, base_dir, workspace):
     error = None
     try:
-        runner.run_once(execution)
+        run_once(execution)
     except Exception as exc:  # 执行期失败也回结构化结果，不是协议错误
         error = exc
     try:
-        payload = serialize.serialize(
+        payload = serialize(
             execution,
             error,
             max_rows=config.RESULT_MAX_ROWS,

@@ -10,7 +10,7 @@ import json
 import os
 from pathlib import Path
 
-from engine.preview import preview
+from engine.public import preview
 
 
 def install(ctx):

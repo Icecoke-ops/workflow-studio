@@ -1,7 +1,6 @@
 """通用预测：任何符合 std_1.0@model 契约的模型都能接。"""
 
-from engine.api import Component
-from engine.stdtypes import check_array
+from engine.public import Component, check_array
 
 
 class PredictModel(Component):

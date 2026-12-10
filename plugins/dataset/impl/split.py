@@ -1,8 +1,7 @@
 """数据集切分：训练/测试切分与特征/目标拆分。"""
 
 from dataset.impl.base import TableIn
-from engine.api import Component
-from engine.stdtypes import check_array
+from engine.public import Component, check_array
 
 
 class SplitTable(Component):

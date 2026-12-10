@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from engine.api import PredictorModel  # noqa: E402
+from engine.public import PredictorModel  # noqa: E402
 from engine.registry import Registry  # noqa: E402
 from engine.runner import run  # noqa: E402
 from engine.workflow import validate  # noqa: E402

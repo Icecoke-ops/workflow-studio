@@ -38,20 +38,20 @@ plugins/
 | `PLUGIN_TITLE` | 字符串；空串或省略时回退为插件名 |
 | `COMPONENTS` | 非空列表，元素是组件类 |
 
-组件类契约（`engine/api.py`，少实现抽象方法在加载期就报错）：
+组件类契约（`engine/public.py`，少实现抽象方法在加载期就报错）：
 
-- 继承 `engine.api.Component`；`name` 是合法标识符且本插件内唯一，`title` / `desc` 必须是字符串。
+- 继承 `engine.public.Component`；`name` 是合法标识符且本插件内唯一，`title` / `desc` 必须是字符串。
 - 实现三个 static 方法 `config_schema()` / `input_schema()` / `output_schema()`，以及 `__init__(self, config)`、`invoke(self, **inputs)`；`close()` 可选。
 - `config` 进 `__init__` 前已按 schema 校验并补齐默认值。
 - `invoke` 必须返回 `dict`，键集合必须与 `output_schema()` **完全相等**；多一个少一个都报「返回端口不匹配」。
-- 只依赖 `engine.api` 的公共接口（`Component`、`PredictorModel`、`expand_env`）；`engine.loader` / `engine.registry` 这类内部模块没有契约保证。
+- 只依赖 `engine.public` 的公共接口（`Component`、`PredictorModel`、`expand_env`、`check_array`）；`engine.loader` / `engine.registry` 这类内部模块没有契约保证。
 - 可选 `types.py`：`TYPES = {"短类型名": "说明"}`，声明本插件的自定义类型。
 
 最小可跑骨架（真跑验证过；用 `file.py write` 在项目里写入 `plugins/demo/` 这两个文件，下一次 `flow.py validate` / `run` 就能用 `demo.Echo`；要看 `plugin.py list` 的 schema，restart 后可见）：
 
 ```python
 # plugins/demo/components.py
-from engine.api import Component
+from engine.public import Component
 
 PLUGIN_NAME = "demo"
 PLUGIN_VERSION = "1.0"

@@ -418,7 +418,7 @@ def plugin_source(
         lines.extend(extra.rstrip("\n").splitlines())
     lines.extend(
         [
-            "from engine.api import Component",
+            "from engine.public import Component",
             "",
             f'PLUGIN_NAME = "{name}"',
             f'PLUGIN_VERSION = "{version}"',

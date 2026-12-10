@@ -2,7 +2,7 @@
 
 import re
 
-from engine.api import Component
+from engine.public import Component
 
 _KEYWORD = re.compile(r"[A-Za-z]+")
 _READ_KEYWORDS = {"SELECT", "WITH"}

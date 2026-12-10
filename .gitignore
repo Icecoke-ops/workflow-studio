@@ -6,6 +6,8 @@ __pycache__/
 frontend/dist/
 studio/web/
 dist/
+build/
+*.egg-info/
 
 # 前端依赖
 node_modules/
@@ -24,9 +26,15 @@ regression_out.csv
 wfplatform/data/
 wfplatform/workspace/
 
-# 内部协作文档（归属表、团队规则、本机环境）不进公开仓库
+# 内部协作文档（归属表、团队规则、本机环境）不进公开仓库；
+# 模块级规则不含本机路径，提交后所有 worktree 都能加载。
 .internal/
 AGENTS.md
+!engine/AGENTS.md
+!studio/AGENTS.md
+!wfplatform/AGENTS.md
+!plugins/AGENTS.md
+!hooks/AGENTS.md
 
 # 各 Bot 的临时工作区
 .tmp/

@@ -61,7 +61,7 @@ def _scrub_paths():
 
 
 PLUGIN = '''\
-from engine.api import Component
+from engine.public import Component
 
 PLUGIN_NAME = "rt1"
 PLUGIN_VERSION = "1.0"

@@ -45,11 +45,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from engine import __version__ as ENGINE_VERSION
-from engine import env as env_mod
-from engine.errors import WorkflowError
-from engine.loader import DEFAULT_DIR
-from engine.registry import Registry
-from engine.typeid import qualify
+from engine.public import DEFAULT_DIR, Registry, WorkflowError, parse_pairs, qualify
 
 from . import BIND_FAILED_EXIT, __version__
 from ._http import HTML_TYPE, StudioHTTPHandler, fail, query_path
@@ -522,7 +518,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        env_mod.parse_pairs(args.env or [])  # 只校验；值经 passthrough 传给子进程
+        parse_pairs(args.env or [])  # 只校验；值经 passthrough 传给子进程
     except ValueError as exc:
         print(f"[环境变量不合法] {exc}", file=sys.stderr)
         return 1

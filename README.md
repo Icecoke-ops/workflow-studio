@@ -34,6 +34,19 @@
 
 给智能体直接用的 skill 包（入口、接口参考、示例脚本、flow 模板）：[`docs/skill/SKILL.md`](docs/skill/SKILL.md)。
 
+## 单独安装引擎
+
+引擎可以离开本仓库单独分发：发行名 `workflow-engine`，导入名 `engine`。wheel **只包含** `engine/` 和内置 `std` 类型，不含 plugins / hooks / Studio / Platform。
+
+```bash
+python -m pip wheel . --no-deps -w dist     # 构建 wheel
+pip install dist/workflow_engine-*.whl      # 安装
+engine --help                               # 安装后的命令行入口
+engine plugins                              # 只看到 std，说明还没装插件
+```
+
+`engine run|validate|plugins` 与 `python -m engine ...` 完全等价。第三方项目依赖引擎时，公共接口只从 `engine.public` import；官方插件与钩子仍按目录分发，用 `-p <插件根>` 指定。构建与发布细节见 [`docs/packaging.md`](docs/packaging.md)。
+
 ## 内置组件
 
 插件按**职责**分包，依赖也跟着分开：装不装 scikit-learn 决定你能不能用 `ml`，跟读不读 CSV 无关。
@@ -107,10 +120,10 @@ python -m engine -e DATA_DIR=D:\data -e MODEL_DIR=D:\models run auto_analy.json
 
 引擎自动提供四个变量：`workspace`（启动时的工作目录）、`engine_version`（引擎版本）、`workflow`（本次运行的 JSON 路径）、`run_id`（每次运行唯一）。
 
-插件里用 `engine.api.expand_env` 就能引用它们：
+插件里用 `engine.public.expand_env` 就能引用它们：
 
 ```python
-from engine.api import expand_env
+from engine.public import expand_env
 self.path = expand_env(config["path"])    # "${workspace}/data/sales.csv"
 ```
 
@@ -194,10 +207,10 @@ plugins/myp/              # 目录名必须等于 PLUGIN_NAME
     └── my_component.py
 ```
 
-组件继承 `engine.api.Component`，实现三个静态 schema 方法和 `invoke`：
+组件继承 `engine.public.Component`，实现三个静态 schema 方法和 `invoke`：
 
 ```python
-from engine.api import Component
+from engine.public import Component
 
 class MyComponent(Component):
     name = "MyComponent"

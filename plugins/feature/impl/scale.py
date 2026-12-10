@@ -1,7 +1,6 @@
 """数组标准化：按列减均值、除标准差。"""
 
-from engine.api import Component
-from engine.stdtypes import check_array
+from engine.public import Component, check_array
 
 
 class StandardScale(Component):

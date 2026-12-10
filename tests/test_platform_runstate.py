@@ -69,7 +69,7 @@ _TIMEOUT_PROOF = {}
 _PLUGIN_SOURCE = '''\
 import time
 
-from engine.api import Component
+from engine.public import Component
 
 PLUGIN_NAME = "rs1"
 PLUGIN_VERSION = "1.0"

@@ -62,7 +62,7 @@ COMPONENTS = [SelectColumns]
 
 ### 2.3 组件类
 
-必须继承 `engine.api.Component`，少实现一个抽象方法在**加载时**就报错：
+必须继承 `engine.public.Component`，少实现一个抽象方法在**加载时**就报错：
 
 ```python
 class LoadCSV(Component):
@@ -111,7 +111,7 @@ class LoadCSV(Component):
 | `std_1.0@number` | int / float | 无 |
 | `std_1.0@string` | 字符串 | 无 |
 | `std_1.0@boolean` | 布尔 | 无 |
-| `std_1.0@model` | 预测模型 | **必须继承 `engine.api.PredictorModel`** |
+| `std_1.0@model` | 预测模型 | **必须继承 `engine.public.PredictorModel`** |
 
 `std_` 是保留命名空间：插件不能叫 `std`，加载时直接拒绝。
 
@@ -225,10 +225,10 @@ class LoadCSV(Component):
 
 时序：组件 `__init__` 里读到的必然是合并后的最终值。**不要在模块 import 时读环境变量**，那时三级还没应用。
 
-插件展开路径用 `engine.api.expand_env`：
+插件展开路径用 `engine.public.expand_env`：
 
 ```python
-from engine.api import expand_env
+from engine.public import expand_env
 self.path = expand_env(config["path"])   # "${workspace}/data/x.csv"
 ```
 
@@ -379,6 +379,7 @@ base: '/static/'      // 构建时生效，dev 用 '/'
 | 用途 | 命令 |
 |---|---|
 | 命令行引擎 | `python -m engine run <json>` / `validate` / `plugins` |
+| 命令行引擎（安装后） | `engine run <json>` / `validate` / `plugins`（与 `python -m engine` 等价） |
 | 指定插件目录 | `python -m engine run -p <dir> <json>` |
 | 指定环境变量 | `python -m engine -e DATA_DIR=D:\data -e MODEL_DIR=D:\models run <json>` |
 | 挂执行钩子 | `python -m engine run --hook <钩子路径> -e hook_port=<端口> -e hook_token=<token> <json>`（`http_debug` 还要 `-e hook_port_file=<文件>`，`hook_port=0` 即系统分配） |
@@ -390,7 +391,7 @@ base: '/static/'      // 构建时生效，dev 用 '/'
 | 冒烟 | `python tests/smoke.py` |
 | 全量测试 | `python tests/run_all.py` |
 
-`-p/--plugins-dir` 可重复，三个子命令的前后（含混写）都有效；`-e/--env` 同样可重复、前后混写都有效，同名按命令行出现顺序后者覆盖，但只对 `run` 生效（`validate` / `plugins` 接受参数、不使用）。`--` 只在子命令之后、位置参数之前有意义（用来把以 `-` 开头的位置参数转义出来）；`-p` / `-e` 跟在 `--` 之后、或把 `--` 放到子命令之前，都是用法错误（退出码 2），不静默忽略。实际扫描 = 引擎包同级的 `plugins/` + 所有指定目录，每个插件根只扫一层子目录（每个子目录即一个插件）；不同目录出现同名插件直接报错，不静默覆盖。
+`-p/--plugins-dir` 可重复，三个子命令的前后（含混写）都有效；`-e/--env` 同样可重复、前后混写都有效，同名按命令行出现顺序后者覆盖，但只对 `run` 生效（`validate` / `plugins` 接受参数、不使用）。`--` 只在子命令之后、位置参数之前有意义（用来把以 `-` 开头的位置参数转义出来）；`-p` / `-e` 跟在 `--` 之后、或把 `--` 放到子命令之前，都是用法错误（退出码 2），不静默忽略。实际扫描 = 引擎包同级的 `plugins/`（源码检出时才有；安装成 wheel 后没有这个目录，默认只含内置 `std`）+ 所有指定目录，每个插件根只扫一层子目录（每个子目录即一个插件）；不同目录出现同名插件直接报错，不静默覆盖。
 
 `--json-out` 与 `--lenient` 只用于 `run` / `validate`；`plugins` 不接受（给了是用法错误，退出码 2）。`--json-out` 把结构化结果**原子写**入 PATH（同目录临时文件 + `os.replace`）：业务失败（退出码 1）也写，进程崩溃/被强杀不写——**文件不存在就是崩溃信号**；写文件失败时 stderr 说明原因、退出码 1，stdout 的人读输出不变。`--lenient` 是宽容加载：结构校验失败的插件进 `skipped`，同名冲突仍是硬错误；Studio 的运行子进程固定带 `--lenient`，与项目服务的加载口径一致。旧的 stdout `--json` 参数不存在，`allow_abbrev=False` 也不会把 `--json` 前缀匹配成 `--json-out`。
 

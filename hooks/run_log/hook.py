@@ -11,7 +11,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from engine.preview import preview
+from engine.public import preview
 
 VERSION = 1
 DEFAULT_MAX_CHARS = 600
