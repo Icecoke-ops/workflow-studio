@@ -1,6 +1,6 @@
 """数组标准化：按列减均值、除标准差。"""
 
-from engine.public import Component, check_array
+from iceengine.public import Component, check_array
 
 
 class StandardScale(Component):

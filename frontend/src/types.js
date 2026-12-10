@@ -1,4 +1,4 @@
-/** 标准类型（engine/stdtypes.py）在界面上的名字、配色与结果预览；其它类型回退到后端给的标签。 */
+/** 标准类型（iceengine/stdtypes.py）在界面上的名字、配色与结果预览；其它类型回退到后端给的标签。 */
 
 const PALETTE = [
   '#409eff',

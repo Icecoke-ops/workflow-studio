@@ -1,4 +1,4 @@
-"""调试会话：把一次运行交给 ``python -m engine run --hook hooks/http_debug`` 子进程。
+"""调试会话：把一次运行交给 ``python -m iceengine run --hook hooks/http_debug`` 子进程。
 
 Studio 只负责起进程、收 stderr 尾巴、停止和清理；执行与 WebSocket 全在钩子里。
 就绪信号是钩子写出的端口文件（``hook_port_file``），不是「端口连得上」——连得上
@@ -67,7 +67,7 @@ class DebugManager:
             command = [
                 sys.executable,
                 "-m",
-                "engine",
+                "iceengine",
                 "run",
                 "--hook",
                 str(self.hook_dir),

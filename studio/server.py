@@ -44,8 +44,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from engine import __version__ as ENGINE_VERSION
-from engine.public import DEFAULT_DIR, Registry, WorkflowError, parse_pairs, qualify
+from iceengine import __version__ as ENGINE_VERSION
+from iceengine.public import DEFAULT_DIR, Registry, WorkflowError, parse_pairs, qualify
 
 from . import BIND_FAILED_EXIT, __version__
 from ._http import HTML_TYPE, StudioHTTPHandler, fail, query_path
@@ -81,7 +81,7 @@ HINT_TEXT = "请先运行 python tools/build_web.py 构建前端"
 # ---- 业务层 ----
 
 class EngineService(ApiService):
-    """基于 engine 注册表的业务实现，不碰任何 HTTP 细节。"""
+    """基于 iceengine 注册表的业务实现，不碰任何 HTTP 细节。"""
 
     def __init__(
         self, registry, *, project, runner=None, launcher=None, load_errors=()

@@ -3,7 +3,7 @@
 写者是 ``hooks/run_log``（一次运行一个 ``<run_id>.json``，原子写），平台只读不写；
 两边唯一的共同语言是记录格式（``docs/CONTRACT.md`` §10），谁也不 import 谁。
 本模块只依赖 :mod:`wfplatform.config` 与 :mod:`wfplatform.redact`，不 import
-``engine``，也不 import 写它的钩子。
+``iceengine``，也不 import 写它的钩子。
 
 **为什么不是一个图一个 JSONL**：同一张图可能同时存在多个子进程（每次 ``init``
 起一个新进程，``python -m wfplatform run`` 也会另起一个），两个进程追加同一个文件

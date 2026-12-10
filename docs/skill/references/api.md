@@ -1,6 +1,6 @@
 # workflow-studio API 参考
 
-> 本文只覆盖 Studio（launcher + 项目服务）、engine CLI 与调试 WebSocket。发布后的图由独立的运行平台托管，接口见 [platform.md](platform.md)。
+> 本文只覆盖 Studio（launcher + 项目服务）、iceengine CLI 与调试 WebSocket。发布后的图由独立的运行平台托管，接口见 [platform.md](platform.md)。
 
 > **定位**：本文是底层 HTTP 参考，日常操作一律用本包 `scripts/` 里的命令；只有脚本没覆盖的路由（目前 `/api/debug/start`、`/api/debug/stop`、`/api/publish`（Studio 顶栏触发，智能体一般不需要自己调）、launcher 的 `/api/fs/dirs`）才需要看这里手写请求。
 > **读这份文件的时机**：需要某个接口的字段级细节、状态码、底层协议，或排查脚本报错对应的 HTTP 行为时。
@@ -656,7 +656,7 @@ Content-Type: application/json
 
 ### POST /api/debug/start
 
-起调试子进程：执行交给 `python -m engine run --hook hooks/http_debug`，由它开 WebSocket。给**交互式前端**用；批量跑用 `/api/run`。
+起调试子进程：执行交给 `python -m iceengine run --hook hooks/http_debug`，由它开 WebSocket。给**交互式前端**用；批量跑用 `/api/run`。
 
 ```http
 POST http://127.0.0.1:51234/api/debug/start
@@ -705,7 +705,7 @@ POST http://127.0.0.1:51234/api/debug/stop
 
 ---
 
-## 3. engine CLI（降级运维：服务不可用或 CI 自检时才用）
+## 3. iceengine CLI（降级运维：服务不可用或 CI 自检时才用）
 
 > **读这节的前提**：HTTP 服务不可用（launcher 起不来、端口被占、CI 里没有常驻进程）时，用 CLI 做离线校验与排查。
 > 智能体的默认路径**只有 HTTP**：`/api/validate`、`/api/run`。不要把 CLI 当常规执行通道——两者上下文不同，结论可能不一致。
@@ -728,7 +728,7 @@ POST http://127.0.0.1:51234/api/debug/stop
 ### 列插件
 
 ```bash
-python -m engine plugins
+python -m iceengine plugins
 ```
 
 ```text
@@ -746,7 +746,7 @@ dataio  v1.0  数据源
 ### 校验
 
 ```bash
-python -m engine validate two_nodes.flow
+python -m iceengine validate two_nodes.flow
 ```
 
 ```text
@@ -772,7 +772,7 @@ python -m engine validate two_nodes.flow
 ### 执行
 
 ```bash
-python -m engine run two_nodes.flow
+python -m iceengine run two_nodes.flow
 ```
 
 ```text

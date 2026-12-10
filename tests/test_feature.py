@@ -98,7 +98,7 @@ def case_onehot_name_conflict():
 
 
 def case_onehot_duplicate_columns():
-    from engine.schema import fill_defaults
+    from iceengine.schema import fill_defaults
 
     entry = get_registry().get_component("feature", "OneHotEncode")
     config = fill_defaults(entry.config_schema, {"columns": ["c", "c"]})

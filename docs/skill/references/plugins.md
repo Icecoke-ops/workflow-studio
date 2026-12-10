@@ -38,20 +38,20 @@ plugins/
 | `PLUGIN_TITLE` | 字符串；空串或省略时回退为插件名 |
 | `COMPONENTS` | 非空列表，元素是组件类 |
 
-组件类契约（`engine/public.py`，少实现抽象方法在加载期就报错）：
+组件类契约（`iceengine/public.py`，少实现抽象方法在加载期就报错）：
 
-- 继承 `engine.public.Component`；`name` 是合法标识符且本插件内唯一，`title` / `desc` 必须是字符串。
+- 继承 `iceengine.public.Component`；`name` 是合法标识符且本插件内唯一，`title` / `desc` 必须是字符串。
 - 实现三个 static 方法 `config_schema()` / `input_schema()` / `output_schema()`，以及 `__init__(self, config)`、`invoke(self, **inputs)`；`close()` 可选。
 - `config` 进 `__init__` 前已按 schema 校验并补齐默认值。
 - `invoke` 必须返回 `dict`，键集合必须与 `output_schema()` **完全相等**；多一个少一个都报「返回端口不匹配」。
-- 只依赖 `engine.public` 的公共接口（`Component`、`PredictorModel`、`expand_env`、`check_array`）；`engine.loader` / `engine.registry` 这类内部模块没有契约保证。
+- 只依赖 `iceengine.public` 的公共接口（`Component`、`PredictorModel`、`expand_env`、`check_array`）；`iceengine.loader` / `iceengine.registry` 这类内部模块没有契约保证。
 - 可选 `types.py`：`TYPES = {"短类型名": "说明"}`，声明本插件的自定义类型。
 
 最小可跑骨架（真跑验证过；用 `file.py write` 在项目里写入 `plugins/demo/` 这两个文件，下一次 `flow.py validate` / `run` 就能用 `demo.Echo`；要看 `plugin.py list` 的 schema，restart 后可见）：
 
 ```python
 # plugins/demo/components.py
-from engine.public import Component
+from iceengine.public import Component
 
 PLUGIN_NAME = "demo"
 PLUGIN_VERSION = "1.0"
@@ -115,7 +115,7 @@ COMPONENTS = [Echo]
 
 `path` 是服务端解析出的**宿主机绝对路径**，只给宿主/前端排障用；`scripts/project.py info` 的输出**不含** `path`，只留 `file` / `reason` / `source`——用目录名 + `source`（项目还是全局）定位就够了。
 
-修好或删掉项目插件目录（经 `scripts/file.py`）后，下一次 `validate` / `run` 即重新加载；`project.py info` 的 `skipped` 要 restart 才更新。全局侧的坏目录由用户/宿主处理。CLI（`python -m engine plugins`）是严格模式，坏插件会直接报错退出，适合离线排查。
+修好或删掉项目插件目录（经 `scripts/file.py`）后，下一次 `validate` / `run` 即重新加载；`project.py info` 的 `skipped` 要 restart 才更新。全局侧的坏目录由用户/宿主处理。CLI（`python -m iceengine plugins`）是严格模式，坏插件会直接报错退出，适合离线排查。
 
 ---
 
@@ -158,7 +158,7 @@ COMPONENTS = [Echo]
 
 **Oracle 旧版服务器：thin / thick 模式**
 
-`ConnectOracle` 默认走 thin 模式，不需要 Oracle 客户端，支持 Oracle 服务器 12.1 及以上（更低版本会报 `DPY-3010`）。要连 12.1 之前的旧版，在**启动 Engine / Studio / Platform 的进程环境变量**里设置 `ORACLE_CLIENT_LIB=<Instant Client 目录>`（该目录必须含 `oci.dll`，即 Instant Client 解压后的目录；路径按实际安装写），插件会在首次连接前调用 `init_oracle_client` 切到 thick 模式。
+`ConnectOracle` 默认走 thin 模式，不需要 Oracle 客户端，支持 Oracle 服务器 12.1 及以上（更低版本会报 `DPY-3010`）。要连 12.1 之前的旧版，在**启动 IceEngine / Studio / Platform 的进程环境变量**里设置 `ORACLE_CLIENT_LIB=<Instant Client 目录>`（该目录必须含 `oci.dll`，即 Instant Client 解压后的目录；路径按实际安装写），插件会在首次连接前调用 `init_oracle_client` 切到 thick 模式。
 
 - 该变量只影响 Oracle 连接；不设置时行为不变，仍走 thin。
 - 同一进程内 thick 初始化只发生一次，初始化后不能再切回 thin。

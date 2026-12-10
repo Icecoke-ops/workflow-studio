@@ -149,7 +149,7 @@ elif not body.get("ok"):  # 业务层
 > HTTP 服务能起来时，一律用接口排查。CLI 只用于 launcher 起不来、端口被占、没有常驻进程的离线场景。
 > 注意 CLI 的插件集合与工作目录可能和服务端不同（见 `api.md` 第 3 节），CLI 通过不代表 `/api/run` 通过。
 
-`python -m engine validate|run` 的错误走 stderr，退出码 `1`：
+`python -m iceengine validate|run` 的错误走 stderr，退出码 `1`：
 
 ```text
 [错误] nodes[0]（x）: 组件 nope.Nope 不存在
@@ -193,4 +193,4 @@ elif not body.get("ok"):  # 业务层
 - `/api/delete` 删除文件或空目录（目录非空回 `ok:false`）；删除不可恢复。
 - 项目路径被锁在项目根内，越界一律业务失败。
 - 运行平台没有认证、只做来源 IP 白名单；不要把它暴露到网络。平台的 zip 会执行插件代码，只提交可信来源。
-- **不要改产品代码**（`engine/`、`studio/`、`frontend/`、`plugins/`、`tests/`）；发版、提交、打 tag 不在这个 skill 的职责内。
+- **不要改产品代码**（`iceengine/`、`studio/`、`frontend/`、`plugins/`、`tests/`）；发版、提交、打 tag 不在这个 skill 的职责内。

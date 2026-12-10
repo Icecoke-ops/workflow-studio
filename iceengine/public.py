@@ -1,7 +1,7 @@
 """引擎对外公共接口。
 
 外部代码（Studio、Platform、官方 hooks、插件，以及第三方项目）**只允许**从这里
-import。``engine`` 下的其他模块（loader / registry / runner / ...）都是内部实现，
+import。``iceengine`` 下的其他模块（loader / registry / runner / ...）都是内部实现，
 随时可能调整；``tests/test_boundaries.py`` 会强制这条边界。
 
 插件作者常用的 ``Component`` / ``PredictorModel`` / ``expand_env`` / ``check_array``，

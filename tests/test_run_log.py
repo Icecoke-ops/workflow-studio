@@ -8,7 +8,7 @@
 - 记录是一行的 JSON 对象（§10 字段表），``v`` 为 1；
 - 落盘不做路径脱敏（脱敏是读出口的事），只按键名脱敏 ``input.env``；
 - **v1 边界**：校验/初始化阶段就失败的那一轮**不产生记录**（§10），记录只在真有运行时有；
-- ``run_log_max_chars`` 默认跟 ``engine.preview.MAX_CHARS``（600）一致，只能往小调，
+- ``run_log_max_chars`` 默认跟 ``iceengine.preview.MAX_CHARS``（600）一致，只能往小调，
   所以截断用例必须把值设到 600 以下；
 - 整条记录超 256 KiB 有两级降级：先把 ``output`` 的预览换成 ``"<过长，已省略>"``（端口名
   保留、``truncated=true``），再不行整条不写 + stderr 一行警告，**运行结果不受影响**；
@@ -36,12 +36,12 @@ for _entry in (str(ROOT), str(Path(__file__).resolve().parent)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
-from engine import hooks as hooks_mod
-from engine import preview as preview_mod
-from engine.errors import ExecutionError, HookError, ValidationFailed
-from engine.registry import Registry
-from engine.runner import execute, prepare, run_once, run as run_without_hook
-from engine.workflow import validate
+from iceengine import hooks as hooks_mod
+from iceengine import preview as preview_mod
+from iceengine.errors import ExecutionError, HookError, ValidationFailed
+from iceengine.registry import Registry
+from iceengine.runner import execute, prepare, run_once, run as run_without_hook
+from iceengine.workflow import validate
 
 from _harness import (
     RUN_ID_RE,
@@ -103,7 +103,7 @@ _PLUGIN_SOURCE = '''\
 import shutil
 from pathlib import Path
 
-from engine.public import Component
+from iceengine.public import Component
 
 PLUGIN_NAME = "rlg"
 PLUGIN_VERSION = "1.0"
@@ -777,7 +777,7 @@ def case_hook_config_keys_excluded():
 
 
 def case_preview_unchanged_when_short():
-    """没超上限时：truncated=false，预览与 engine.preview.preview() 逐字一致。"""
+    """没超上限时：truncated=false，预览与 iceengine.preview.preview() 逐字一致。"""
     with tempfile.TemporaryDirectory(prefix="run_log_short_") as tmp, env_guard():
         execution, logs, _ = _execute(
             tmp, [node("n1", "rlg", "LongText", {"chars": 10})]

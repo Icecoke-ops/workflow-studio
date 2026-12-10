@@ -1,4 +1,4 @@
-"""环境变量：``engine.env`` 的解析与 run_id，以及插件用的 ``expand_env``。
+"""环境变量：``iceengine.env`` 的解析与 run_id，以及插件用的 ``expand_env``。
 
 直接运行：python tests/test_env.py
 """
@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.public import expand_env
-from engine.env import parse_pairs
+from iceengine.public import expand_env
+from iceengine.env import parse_pairs
 
 from _harness import RUN_ID_RE, check, env_guard, expect_raises, run_cases
 
@@ -67,7 +67,7 @@ def case_expand_env_non_string():
 
 
 def case_new_run_id_format():
-    from engine.env import new_run_id
+    from iceengine.env import new_run_id
 
     ids = [new_run_id() for _ in range(3)]
     for value in ids:

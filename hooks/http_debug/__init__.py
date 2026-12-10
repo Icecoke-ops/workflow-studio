@@ -1,6 +1,6 @@
 """官方钩子：WebSocket 调试服务，Studio 的调试器直连。
 
-    python -m engine run --hook hooks/http_debug \
+    python -m iceengine run --hook hooks/http_debug \
         -e hook_port_file=<端口文件> -e hook_token=<token> <工作流>
 
 引擎启动后**不自动跑任何节点**，一切等命令。日志来自 :mod:`.fdlog`
@@ -13,7 +13,7 @@
 import os
 import threading
 
-from engine.public import ExecutionError, detail, preview
+from iceengine.public import ExecutionError, detail, preview
 
 from .fdlog import FdLog
 from .server import Server

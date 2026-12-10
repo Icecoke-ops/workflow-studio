@@ -1,4 +1,4 @@
-"""engine.typeid 类型标识格式测试。
+"""iceengine.typeid 类型标识格式测试。
 
 直接运行：python tests/test_typeid.py
 """
@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.errors import TypeIdError
-from engine.typeid import is_name, is_version, parse, qualify, resolve
+from iceengine.errors import TypeIdError
+from iceengine.typeid import is_name, is_version, parse, qualify, resolve
 
 from _harness import check, expect_raises, run_cases
 

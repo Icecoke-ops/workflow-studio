@@ -44,7 +44,7 @@ export function runResourcesText(resources) {
   return `资源：CPU ${cpu}s · 峰值内存 ${Math.round(resources.peak_rss_mb)} MB · pid ${resources.pid}`
 }
 
-/** ``std_1.0@table`` -> ``std@table``（与 engine.registry.short_type 一致）。 */
+/** ``std_1.0@table`` -> ``std@table``（与 iceengine.registry.short_type 一致）。 */
 function shortType(typeId) {
   if (!typeId) return '?'
   const text = String(typeId)

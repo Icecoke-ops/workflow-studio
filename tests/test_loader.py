@@ -1,4 +1,4 @@
-"""engine.loader 目录插件加载校验测试（契约 docs/CONTRACT.md §2.1）。
+"""iceengine.loader 目录插件加载校验测试（契约 docs/CONTRACT.md §2.1）。
 
 临时插件目录全部在系统临时目录现建现删，不动 plugins/。
 
@@ -18,11 +18,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.public import PredictorModel
-from engine.errors import PluginLoadError, PluginNameConflict, SchemaError
-from engine.loader import add_all_to_sys_path, load_plugin
-from engine.registry import Registry
-from engine.workflow import validate
+from iceengine.public import PredictorModel
+from iceengine.errors import PluginLoadError, PluginNameConflict, SchemaError
+from iceengine.loader import add_all_to_sys_path, load_plugin
+from iceengine.registry import Registry
+from iceengine.workflow import validate
 
 from _harness import (
     check,
@@ -78,7 +78,7 @@ def check_conflict_text(exc, package, roots, mode="宽容模式"):
 
 # 坏插件样板：能 import 但缺 PLUGIN_NAME，加载期校验必炸。
 _NO_NAME_SOURCE = (
-    "from engine.public import Component\n\n"
+    "from iceengine.public import Component\n\n"
     'PLUGIN_VERSION = "1.0"\n\n\n'
     "class Thing(Component):\n"
     '    name = "Thing"\n\n\n'
@@ -281,7 +281,7 @@ def case_component_not_subclass():
         expect_raises(
             PluginLoadError,
             lambda: Registry().load(tmp),
-            "不是 engine.public.Component 的子类",
+            "不是 iceengine.public.Component 的子类",
         )
 
 

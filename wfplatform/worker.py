@@ -23,7 +23,7 @@ import sys
 import threading
 from pathlib import Path
 
-from engine.public import (
+from iceengine.public import (
     Registry,
     ValidationFailed,
     prepare,

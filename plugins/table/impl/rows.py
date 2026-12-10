@@ -2,7 +2,7 @@
 
 import operator
 
-from engine.public import Component
+from iceengine.public import Component
 from table.impl.base import TableIn
 from table.impl.checks import parse_json_value, require_columns
 

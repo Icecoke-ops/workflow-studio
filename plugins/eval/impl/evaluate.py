@@ -1,6 +1,6 @@
 """回归指标评估：真实值与预测值按行序一一对应。"""
 
-from engine.public import Component, check_array
+from iceengine.public import Component, check_array
 
 _ALLOWED = ("mse", "rmse", "mae", "r2", "mape")
 

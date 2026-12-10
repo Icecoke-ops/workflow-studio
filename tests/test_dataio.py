@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.errors import ExecutionError
+from iceengine.errors import ExecutionError
 
 from _harness import (
     check,

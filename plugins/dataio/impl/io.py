@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from engine.public import expand_env
+from iceengine.public import expand_env
 from dataio.impl.base import ReadTable, TableIn
 
 

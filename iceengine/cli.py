@@ -1,4 +1,4 @@
-"""命令行入口：``python -m engine {plugins|validate|run}``。"""
+"""命令行入口：``python -m iceengine {plugins|validate|run}``。"""
 
 import argparse
 import json
@@ -258,7 +258,7 @@ def main(argv=None):
     )
     _add_exec_args(exec_common)
     parser = argparse.ArgumentParser(
-        prog="engine",
+        prog="iceengine",
         description=f"数据分析工作流执行引擎 v{__version__}",
         allow_abbrev=False,
         parents=[exec_common],

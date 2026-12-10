@@ -1,6 +1,6 @@
 """表格组件的公共输入端口。"""
 
-from engine.public import Component
+from iceengine.public import Component
 
 
 class TableIn(Component):

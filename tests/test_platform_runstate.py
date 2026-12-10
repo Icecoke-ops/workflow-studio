@@ -13,7 +13,7 @@
 4. 取不到资源是 `null`，不是 `0`；
 5. `/runs`、`/runs/<run_id>`、`DELETE /runs`、`/flow` 不回归（完整 14 条在
    `tests/test_platform_runs.py`，这里只做形状抽查）；
-6. 红线：`engine/` 与 `hooks/` 零改动、`wfplatform` 不 import `hooks`。
+6. 红线：历史批次 `engine/` 与 `hooks/` 零改动；当前 `iceengine/` 无未提交改动、`wfplatform` 不 import `hooks`。
 
 `RUN_TIMEOUT` 调小靠**测试自己的注入方式**：把一份 `sitecustomize.py` 放进临时目录并置于
 `PYTHONPATH` 首位，进程启动即把 `wfplatform.config.RUN_TIMEOUT` 改成 1 秒——不要求实现为
@@ -69,7 +69,7 @@ _TIMEOUT_PROOF = {}
 _PLUGIN_SOURCE = '''\
 import time
 
-from engine.public import Component
+from iceengine.public import Component
 
 PLUGIN_NAME = "rs1"
 PLUGIN_VERSION = "1.0"
@@ -1016,10 +1016,10 @@ def case_flow_structure_unchanged():
 
 
 def case_engine_and_hooks_untouched():
-    """红线（历史事实）：方案 A 那一批里 engine/ 与 hooks/ 零改动；未提交的也不许有。
+    """红线（历史事实）：方案 A 那一批里 engine/ 与 hooks/ 零改动；当前 iceengine/ 也不许有未提交改动。
 
     比的是固定区间 ``6247704..cc3189a``，**不是**「以后谁也不许碰 hooks」——
-    ``hooks/run_log`` 是产品代码，后续批次改它是正常的。
+    ``hooks/run_log`` 是产品代码，后续批次改它是正常的。区间内早于改名，路径仍是 engine/。
     """
     for endpoint in (BASE_COMMIT, BATCH_COMMIT):
         code, _, err = _git("cat-file", "-e", f"{endpoint}^{{commit}}")
@@ -1038,12 +1038,12 @@ def case_engine_and_hooks_untouched():
         f"方案 A 批次的红线：{batch} 里 engine/ 与 hooks/ 必须零改动（历史事实），"
         f"实际出现：{bad}",
     )
-    code, out, err = _git("status", "--porcelain", "--", "engine", "hooks")
+    code, out, err = _git("status", "--porcelain", "--", "iceengine", "hooks")
     check(code == 0, f"git status 失败：{err.strip()[:300]}")
     dirty = [line.strip() for line in out.splitlines() if line.strip()]
     check(
         not dirty,
-        f"合并态里 engine/ 与 hooks/ 不许有未提交改动（红线）：{dirty}",
+        f"合并态里 iceengine/ 与 hooks/ 不许有未提交改动（红线）：{dirty}",
     )
 
 
@@ -1074,7 +1074,7 @@ CASES = [
     ("/runs、/runs/<id>、DELETE、/flow 不回归", case_runs_endpoints_unchanged),
     ("GET /flow 读出口脱敏（env 与节点 config 都要换）", case_flow_readout_scrubbed),
     ("GET /flow 脱敏后结构不变（键/节点/非路径内容）", case_flow_structure_unchanged),
-    ("红线：engine/ 与 hooks/ 零改动", case_engine_and_hooks_untouched),
+    ("红线：历史批次零改动 + 当前 iceengine/hooks 无脏改动", case_engine_and_hooks_untouched),
     ("红线：wfplatform 不 import hooks", case_platform_does_not_import_hooks),
 ]
 

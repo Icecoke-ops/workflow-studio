@@ -1,7 +1,7 @@
 """逐个运行 tests/test_*.py 并汇总。
 
 直接运行：python tests/run_all.py
-按模块跑：python tests/run_all.py --only engine|studio|platform（可重复）
+按模块跑：python tests/run_all.py --only iceengine|studio|platform（可重复）
 全部通过 exit 0，有失败 exit 1。
 """
 
@@ -46,7 +46,7 @@ ORDER = [
 
 # --only 的模块分组；边界测试是公共门禁，任何分组都跑。
 GROUPS = {
-    "engine": {
+    "iceengine": {
         "test_typeid.py",
         "test_schema.py",
         "test_env.py",
@@ -123,7 +123,7 @@ def main(argv=None):
         "--only",
         action="append",
         choices=sorted(GROUPS),
-        help="只跑某个模块的测试；可重复，例如 --only engine --only studio",
+        help="只跑某个模块的测试；可重复，例如 --only iceengine --only studio",
     )
     args = parser.parse_args(argv)
 

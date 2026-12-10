@@ -9,8 +9,8 @@ import pickle
 import sys
 from pathlib import Path
 
-import engine
-from engine.public import Component, PredictorModel, expand_env
+import iceengine
+from iceengine.public import Component, PredictorModel, expand_env
 
 _MAGIC = "workflow-studio.model"
 
@@ -74,7 +74,7 @@ class SaveModel(_Persist):
         plugin_name, plugin_version = _plugin()
         payload = {
             "magic": _MAGIC,
-            "engine": engine.__version__,
+            "engine": iceengine.__version__,
             "plugin": plugin_name,
             "plugin_version": plugin_version,
             "class": f"{type(model).__module__}.{type(model).__qualname__}",
@@ -136,10 +136,10 @@ class LoadModel(_Persist):
             )
 
         # 引擎版本只影响行为兼容，不影响 pickle 能否读，按 sklearn 的做法警告后继续
-        if saved_engine != engine.__version__:
+        if saved_engine != iceengine.__version__:
             print(
                 f"[警告] 模型 {self.path} 由引擎 v{saved_engine} 保存，"
-                f"当前引擎 v{engine.__version__}；继续加载，"
+                f"当前引擎 v{iceengine.__version__}；继续加载，"
                 f"若预测结果异常请重新训练并保存",
                 file=sys.stderr,
             )

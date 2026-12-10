@@ -1,6 +1,6 @@
 # 运行平台（wfplatform）
 
-> 平台是**独立后端**：只依赖 `engine/`，不 import `studio/` 与 `frontend/`，两者之间只有 HTTP。
+> 平台是**独立后端**：只依赖 `iceengine/`，不 import `studio/` 与 `frontend/`，两者之间只有 HTTP。
 > Studio 里只有一个「发布」动作把图交过来；图提交后由平台常驻托管，每张图跑在自己的子进程里。
 
 ## 0. 和 Studio 的分工

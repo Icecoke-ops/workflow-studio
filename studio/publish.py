@@ -18,7 +18,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from engine.public import DEFAULT_DIR, name_conflict_message, scan_plugin_root
+from iceengine.public import DEFAULT_DIR, name_conflict_message, scan_plugin_root
 
 DEFAULT_PLATFORM_URL = "http://127.0.0.1:8680"
 MAX_ZIP_BYTES = 20 * 1024 * 1024  # 与平台 config.MAX_ZIP_BYTES 一致

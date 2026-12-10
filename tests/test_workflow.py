@@ -1,4 +1,4 @@
-"""engine.workflow 工作流校验测试。
+"""iceengine.workflow 工作流校验测试。
 
 直接运行：python tests/test_workflow.py
 """
@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.errors import WorkflowError
-from engine.workflow import load_workflow, validate
+from iceengine.errors import WorkflowError
+from iceengine.workflow import load_workflow, validate
 
 from _harness import (
     DEMO_WORKFLOW,

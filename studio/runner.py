@@ -38,7 +38,7 @@ class EngineRunner:
         self._warned_job = False
 
     def execute(self, command, workflow):
-        """跑 ``engine {command}``；返回引擎写出的载荷（run 额外带 ``resources``）。"""
+        """跑 ``iceengine {command}``；返回引擎写出的载荷（run 额外带 ``resources``）。"""
         TEMP_DIR.mkdir(parents=True, exist_ok=True)
         tag = uuid.uuid4().hex
         path = TEMP_DIR / f"{command}_{tag}.json"
@@ -47,7 +47,7 @@ class EngineRunner:
         command_line = [
             sys.executable,
             "-m",
-            "engine",
+            "iceengine",
             command,
             str(path),
             "--json-out",

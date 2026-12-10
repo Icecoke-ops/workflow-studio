@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.registry import Registry
-from engine.runner import run
-from engine.workflow import validate
+from iceengine.registry import Registry
+from iceengine.runner import run
+from iceengine.workflow import validate
 
 from _harness import check, plugin_source, run_cases, write_plugin
 
@@ -33,9 +33,9 @@ def case_missing_dir_only_std():
     )
 
 
-def case_engine_has_no_backend_dependency():
-    files = sorted((ROOT / "engine").glob("*.py"))
-    check(files, "engine/ 下没有找到 .py 文件")
+def case_iceengine_has_no_backend_dependency():
+    files = sorted((ROOT / "iceengine").glob("*.py"))
+    check(files, "iceengine/ 下没有找到 .py 文件")
     for path in files:
         text = path.read_text(encoding="utf-8")
         for word in ("studio", "frontend"):
@@ -91,7 +91,7 @@ def case_third_party_plugin_runs():
 
 CASES = [
     ("目录不存在时只加载 std", case_missing_dir_only_std),
-    ("engine 不出现 studio/frontend 字样", case_engine_has_no_backend_dependency),
+    ("iceengine 不出现 studio/frontend 字样", case_iceengine_has_no_backend_dependency),
     ("第三方插件从零加载并运行", case_third_party_plugin_runs),
 ]
 

@@ -56,7 +56,7 @@ def case_select_columns_strict_off():
 
 def case_select_columns_duplicate():
     """重复列名在构造期就报错，不要等到 invoke 才发现。"""
-    from engine.schema import fill_defaults
+    from iceengine.schema import fill_defaults
 
     entry = get_registry().get_component("table", "SelectColumns")
     config = fill_defaults(entry.config_schema, {"columns": ["x", "x"]})

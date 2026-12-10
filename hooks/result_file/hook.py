@@ -1,8 +1,8 @@
 """官方钩子：把整轮运行结果写成 JSON。
 
-    python -m engine run --hook hooks/result_file -e hook_result_path=result.json <工作流>
+    python -m iceengine run --hook hooks/result_file -e hook_result_path=result.json <工作流>
 
-只注册 ``run_end``；真实对象用 ``engine.preview.preview()`` 转成字符串，
+只注册 ``run_end``；真实对象用 ``iceengine.preview.preview()`` 转成字符串，
 因为 JSON 装不下 DataFrame。
 """
 
@@ -10,7 +10,7 @@ import json
 import os
 from pathlib import Path
 
-from engine.public import preview
+from iceengine.public import preview
 
 
 def install(ctx):

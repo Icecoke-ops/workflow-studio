@@ -1,6 +1,6 @@
 """独热编码：把分类型列展开成 0/1 列。"""
 
-from engine.public import Component
+from iceengine.public import Component
 
 
 class OneHotEncode(Component):

@@ -1,6 +1,6 @@
 # workflow-studio
 
-一个面向专业开发人员的**数据分析工作流执行引擎**，外加一个本地 Web 可视化编辑器。
+一个面向专业开发人员的**数据分析工作流执行引擎（IceEngine，包名 `iceengine`）**，外加一个本地 Web 可视化编辑器。
 
 引擎只做一件事：按 JSON 描述把插件组件连成一张有向无环图，按依赖顺序执行。核心引擎纯标准库、零第三方依赖；第三方依赖只活在插件里。编辑器是可选的，命令行就能跑完整流程。
 
@@ -11,13 +11,13 @@
 - **插件是目录**：`plugins/<插件名>/`，目录名 == `PLUGIN_NAME`，声明与实现分离。zip 只作传输用途，引擎不再加载 zip。
 - **类型不写进工作流**：端口类型来自插件 schema，JSON 里只写连到哪个节点的哪个端口。
 - **只管 DAG**：循环暂不支持，有环直接报错。
-- **引擎能独立跑**：只把 `engine/` 拷走就能用，不依赖 studio、frontend，也不依赖任何具体插件。
+- **引擎能独立跑**：只把 `iceengine/` 拷走就能用，不依赖 studio、frontend，也不依赖任何具体插件。
 
 ## 目录
 
 | 目录 | 内容 |
 |---|---|
-| `engine/` | 工作流引擎：加载、校验、排序、执行、CLI，零第三方依赖 |
+| `iceengine/` | 工作流引擎：加载、校验、排序、执行、CLI，零第三方依赖 |
 | `plugins/dataio/` | 数据源：CSV / JSON / Excel 读写，Oracle / MySQL / SQL Server 连接与查询（9 个组件） |
 | `plugins/table/` | 数据处理：选列改列、过滤排序、缺失值、值计数（11 个组件） |
 | `plugins/dataset/` | 数据集处理：拆分特征 / 目标、切训练/测试集、打乱行序（3 个组件） |
@@ -36,16 +36,16 @@
 
 ## 单独安装引擎
 
-引擎可以离开本仓库单独分发：发行名 `workflow-engine`，导入名 `engine`。wheel **只包含** `engine/` 和内置 `std` 类型，不含 plugins / hooks / Studio / Platform。
+IceEngine 可以离开本仓库单独分发：发行名和导入名都是 `iceengine`（品牌名 IceEngine），wheel **只包含** `iceengine/` 和内置 `std` 类型，不含 plugins / hooks / Studio / Platform。
 
 ```bash
 python -m pip wheel . --no-deps -w dist     # 构建 wheel
-pip install dist/workflow_engine-*.whl      # 安装
-engine --help                               # 安装后的命令行入口
-engine plugins                              # 只看到 std，说明还没装插件
+pip install dist/iceengine-*.whl      # 安装
+iceengine --help                               # 安装后的命令行入口
+iceengine plugins                              # 只看到 std，说明还没装插件
 ```
 
-`engine run|validate|plugins` 与 `python -m engine ...` 完全等价。第三方项目依赖引擎时，公共接口只从 `engine.public` import；官方插件与钩子仍按目录分发，用 `-p <插件根>` 指定。构建与发布细节见 [`docs/packaging.md`](docs/packaging.md)。
+`iceengine run|validate|plugins` 与 `python -m iceengine ...` 完全等价。第三方项目依赖引擎时，公共接口只从 `iceengine.public` import；官方插件与钩子仍按目录分发，用 `-p <插件根>` 指定。构建与发布细节见 [`docs/packaging.md`](docs/packaging.md)。
 
 ## 内置组件
 
@@ -91,9 +91,9 @@ x,y
 **2. 命令行跑一个工作流**
 
 ```bash
-python -m engine plugins                          # 列出插件、类型、组件和端口
-python -m engine validate tests/fixtures/regression_demo.flow
-python -m engine run tests/fixtures/regression_demo.flow
+python -m iceengine plugins                          # 列出插件、类型、组件和端口
+python -m iceengine validate tests/fixtures/regression_demo.flow
+python -m iceengine run tests/fixtures/regression_demo.flow
 ```
 
 跑通的示例会打印每个节点的耗时和输出摘要，最后给出 MSE / RMSE / MAE / R² / MAPE，并把评估指标写到工作目录的 `regression_out.csv`。
@@ -103,7 +103,7 @@ python -m engine run tests/fixtures/regression_demo.flow
 默认扫两处：工程里的 `plugins/`（跟当前工作目录无关，永远是这个目录），加上 `-p/--plugins-dir` 指定的目录，可以写多个：
 
 ```bash
-python -m engine run --plugins-dir D:\workspace\space --plugins-dir C:\analy_env auto_analy.json
+python -m iceengine run --plugins-dir D:\workspace\space --plugins-dir C:\analy_env auto_analy.json
 ```
 
 每个目录只扫一层**插件目录**（子目录），不递归。目录不存在只警告并跳过，不中断。想只用自定义目录，把工程里的 `plugins/` 删掉即可。不同目录出现同名插件会直接报错，不会静默覆盖；没有 `components.py` 的子目录不是插件，进 `skipped` 并给出原因；插件根下的 `*.zip` 等文件直接忽略，不加载也不报错。
@@ -113,17 +113,17 @@ python -m engine run --plugins-dir D:\workspace\space --plugins-dir C:\analy_env
 路径这类东西不必每次写全，用环境变量传：
 
 ```bash
-python -m engine -e DATA_DIR=D:\data -e MODEL_DIR=D:\models run auto_analy.json
+python -m iceengine -e DATA_DIR=D:\data -e MODEL_DIR=D:\models run auto_analy.json
 ```
 
 优先级从高到低：命令行 `-e` > 工作流 JSON 顶层 `env` > 引擎自动注入。
 
 引擎自动提供四个变量：`workspace`（启动时的工作目录）、`engine_version`（引擎版本）、`workflow`（本次运行的 JSON 路径）、`run_id`（每次运行唯一）。
 
-插件里用 `engine.public.expand_env` 就能引用它们：
+插件里用 `iceengine.public.expand_env` 就能引用它们：
 
 ```python
-from engine.public import expand_env
+from iceengine.public import expand_env
 self.path = expand_env(config["path"])    # "${workspace}/data/sales.csv"
 ```
 
@@ -207,10 +207,10 @@ plugins/myp/              # 目录名必须等于 PLUGIN_NAME
     └── my_component.py
 ```
 
-组件继承 `engine.public.Component`，实现三个静态 schema 方法和 `invoke`：
+组件继承 `iceengine.public.Component`，实现三个静态 schema 方法和 `invoke`：
 
 ```python
-from engine.public import Component
+from iceengine.public import Component
 
 class MyComponent(Component):
     name = "MyComponent"
@@ -253,7 +253,7 @@ def on_node_end(data, execution):
 ```
 
 ```bash
-python -m engine run --hook hooks/my_log tests/fixtures/regression_demo.flow
+python -m iceengine run --hook hooks/my_log tests/fixtures/regression_demo.flow
 ```
 
 回调签名是 `fn(data, execution)`，**原地改 `data` 就生效**（引擎只回读该事件允许改的字段，其余忽略）。比如 `node_invoke_before` 能改节点输入、`node_end` 能改输出、`workflow_loaded` 能改整张图。目录里有 `__init__.py` 时按 Python 包加载，可以拆成多个文件。

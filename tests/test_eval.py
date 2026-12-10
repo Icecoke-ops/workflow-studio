@@ -119,7 +119,7 @@ def case_y_pred_must_be_single_column():
 
 
 def case_unknown_metric_config():
-    from engine.schema import fill_defaults
+    from iceengine.schema import fill_defaults
 
     entry = get_registry().get_component("eval", "EvaluateRegression")
     config = fill_defaults(entry.config_schema, {"metrics": ["nope"]})

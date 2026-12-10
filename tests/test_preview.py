@@ -1,4 +1,4 @@
-"""engine.preview 输出摘要测试（preview 摘要 + detail 详情）。
+"""iceengine.preview 输出摘要测试（preview 摘要 + detail 详情）。
 
 直接运行：python tests/test_preview.py
 """
@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.preview import DETAIL_MAX_CHARS, MAX_CHARS, detail, preview
+from iceengine.preview import DETAIL_MAX_CHARS, MAX_CHARS, detail, preview
 
 from _harness import check, run_cases
 
@@ -113,7 +113,7 @@ def case_detail_ndarray():
 
 
 def case_detail_model():
-    from engine.public import PredictorModel
+    from iceengine.public import PredictorModel
 
     class DemoPredictor(PredictorModel):
         def predict(self, frame):

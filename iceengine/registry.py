@@ -173,7 +173,7 @@ class Registry:
         for cls in info.components:
             if not isinstance(cls, type) or not issubclass(cls, Component):
                 raise PluginLoadError(
-                    f"{info.name}: {cls!r} 不是 engine.public.Component 的子类"
+                    f"{info.name}: {cls!r} 不是 iceengine.public.Component 的子类"
                 )
             name = getattr(cls, "name", "")
             if not isinstance(name, str) or not name.isidentifier():

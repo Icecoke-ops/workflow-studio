@@ -28,7 +28,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 def spawn(command, cwd):
     """起不占窗口、stdout 丢弃、stderr 交给 StderrTail 收的子进程。"""
     env = dict(os.environ)
-    # cwd 是项目根，仓库根经 PYTHONPATH 传进去，否则 -m engine 找不到
+    # cwd 是项目根，仓库根经 PYTHONPATH 传进去，否则 -m iceengine 找不到
     env["PYTHONPATH"] = os.pathsep.join(
         part for part in (str(ROOT), env.get("PYTHONPATH", "")) if part
     )

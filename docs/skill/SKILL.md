@@ -91,7 +91,7 @@ Studio 没有内置版本管理，flow 和结果就是普通文件，怎么放�
 
 ## 插件
 
-插件是插件根下的子目录 `plugins/<PLUGIN_NAME>/`：必须有 `__init__.py` 与 `components.py`；`components.py` 导出 `PLUGIN_NAME`（**必须等于目录名**）、`PLUGIN_VERSION`（形如 `1.0`）、`PLUGIN_TITLE`、非空 `COMPONENTS` 列表；组件继承 `engine.public.Component`，实现三个 schema 方法与 `invoke`。
+插件是插件根下的子目录 `plugins/<PLUGIN_NAME>/`：必须有 `__init__.py` 与 `components.py`；`components.py` 导出 `PLUGIN_NAME`（**必须等于目录名**）、`PLUGIN_VERSION`（形如 `1.0`）、`PLUGIN_TITLE`、非空 `COMPONENTS` 列表；组件继承 `iceengine.public.Component`，实现三个 schema 方法与 `invoke`。
 
 - **项目插件**（项目内相对路径 `plugins/<PLUGIN_NAME>/`）是项目内文件：装、改、删、改名一律用 `file.py mkdir` / `write` / `rename` / `delete` 把文件写进项目，**不要**用本地文件工具、也不要自己写脚本直接操作磁盘——插件代码也不例外。写完/改完，下一次校验或执行会重扫插件根；要让 `plugin.py list` / `project.py info` 的快照更新再 restart。
 - **全局插件**（引擎自带的 `plugins/`）是引擎侧安装目录，脚本没有对应接口：只能由**用户/宿主**安装，**不要**试图用接口或本地工具去改它。

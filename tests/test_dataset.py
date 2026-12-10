@@ -150,7 +150,7 @@ def case_split_table_rows_correspond():
 
 def case_split_table_bad_test_size():
     """test_size 边界在构造期就报错，不要等到 invoke 拿到数据才报。"""
-    from engine.schema import fill_defaults
+    from iceengine.schema import fill_defaults
 
     entry = get_registry().get_component("dataset", "SplitTable")
     for bad in (0, 1):

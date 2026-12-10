@@ -1,6 +1,6 @@
 """表格组件的公共端口：输入一张数据表，输出一张结果表。"""
 
-from engine.public import Component
+from iceengine.public import Component
 
 
 class TableIn(Component):

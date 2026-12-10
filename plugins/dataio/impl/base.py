@@ -1,6 +1,6 @@
 """表格读写组件的公共端口：读取组件声明空输入和数据表输出，写入组件只接收一张数据表。"""
 
-from engine.public import Component
+from iceengine.public import Component
 
 
 class TableIn(Component):

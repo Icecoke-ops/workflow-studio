@@ -1,4 +1,4 @@
-"""engine.runner 执行器测试（用临时插件记录行为）。
+"""iceengine.runner 执行器测试（用临时插件记录行为）。
 
 直接运行：python tests/test_runner.py
 """
@@ -13,11 +13,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.public import PredictorModel
-from engine.errors import ExecutionError
-from engine.registry import Registry
-from engine.runner import run
-from engine.workflow import NodeSpec, Workflow, load_workflow, validate
+from iceengine.public import PredictorModel
+from iceengine.errors import ExecutionError
+from iceengine.registry import Registry
+from iceengine.runner import run
+from iceengine.workflow import NodeSpec, Workflow, load_workflow, validate
 
 from _harness import (
     DEMO_WORKFLOW,
@@ -31,7 +31,7 @@ from _harness import (
 
 
 _RUNNER_SOURCE = '''\
-from engine.public import Component, PredictorModel
+from iceengine.public import Component, PredictorModel
 
 PLUGIN_NAME = "rnp1"
 PLUGIN_VERSION = "1.0"

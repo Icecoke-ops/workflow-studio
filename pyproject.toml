@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "workflow-engine"
+name = "iceengine"
 dynamic = ["version"]
 description = "数据分析工作流执行引擎：插件化 DAG 校验与执行，纯标准库、零第三方依赖"
 readme = "README.md"
@@ -21,14 +21,14 @@ classifiers = [
 dependencies = []
 
 [project.scripts]
-engine = "engine.cli:main"
+iceengine = "iceengine.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/Icecoke-ops/workflow-studio"
 
 [tool.setuptools]
-# 只打包 engine/：studio、wfplatform、plugins、hooks 都不进发行包。
-packages = ["engine"]
+# 只打包 iceengine/：studio、wfplatform、plugins、hooks 都不进发行包。
+packages = ["iceengine"]
 
 [tool.setuptools.dynamic]
-version = { attr = "engine.__version__" }
+version = { attr = "iceengine.__version__" }

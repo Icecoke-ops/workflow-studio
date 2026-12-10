@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.registry import Registry
+from iceengine.registry import Registry
 from studio.contract import (
     ContractError,
     check_file,

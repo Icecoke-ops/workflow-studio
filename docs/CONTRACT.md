@@ -6,12 +6,12 @@
 
 ## 1. 引擎边界
 
-引擎（`engine/`）必须能在脱离仓库其余部分的条件下独立运行：
+引擎（`iceengine/`）必须能在脱离仓库其余部分的条件下独立运行：
 
 - **不依赖任何具体插件**。一个插件都没有，或者只有第三方插件、官方插件全删光，引擎照样能加载、校验、执行工作流。
-- **不认识 studio 和 frontend**。`engine/` 下的源码不出现、不 import 这两个目录的任何东西，也不为 studio 加任何兼容分支。依赖方向只有一个：studio → engine。
+- **不认识 studio 和 frontend**。`iceengine/` 下的源码不出现、不 import 这两个目录的任何东西，也不为 studio 加任何兼容分支。依赖方向只有一个：studio → iceengine。
 - **插件目录可缺省**。全局目录是引擎包同级的 `plugins/`（与当前工作目录无关），缺失只警告不中断；`-p/--plugins-dir` 可重复，追加扫描任意多个插件根目录（根下是插件子目录）。
-- **标准类型属于引擎**。`std_1.0@*` 六个类型和 `PredictorModel` 契约定义在 `engine/stdtypes.py`，不由任何插件提供。
+- **标准类型属于引擎**。`std_1.0@*` 六个类型和 `PredictorModel` 契约定义在 `iceengine/stdtypes.py`，不由任何插件提供。
 
 ---
 
@@ -62,7 +62,7 @@ COMPONENTS = [SelectColumns]
 
 ### 2.3 组件类
 
-必须继承 `engine.public.Component`，少实现一个抽象方法在**加载时**就报错：
+必须继承 `iceengine.public.Component`，少实现一个抽象方法在**加载时**就报错：
 
 ```python
 class LoadCSV(Component):
@@ -102,7 +102,7 @@ class LoadCSV(Component):
 
 ### 3.1 标准类型（引擎内置，永远可用）
 
-定义在 `engine/stdtypes.py`，不依赖任何插件：
+定义在 `iceengine/stdtypes.py`，不依赖任何插件：
 
 | 类型 | 含义 | 绑定的契约 |
 |---|---|---|
@@ -111,7 +111,7 @@ class LoadCSV(Component):
 | `std_1.0@number` | int / float | 无 |
 | `std_1.0@string` | 字符串 | 无 |
 | `std_1.0@boolean` | 布尔 | 无 |
-| `std_1.0@model` | 预测模型 | **必须继承 `engine.public.PredictorModel`** |
+| `std_1.0@model` | 预测模型 | **必须继承 `iceengine.public.PredictorModel`** |
 
 `std_` 是保留命名空间：插件不能叫 `std`，加载时直接拒绝。
 
@@ -225,10 +225,10 @@ class LoadCSV(Component):
 
 时序：组件 `__init__` 里读到的必然是合并后的最终值。**不要在模块 import 时读环境变量**，那时三级还没应用。
 
-插件展开路径用 `engine.public.expand_env`：
+插件展开路径用 `iceengine.public.expand_env`：
 
 ```python
-from engine.public import expand_env
+from iceengine.public import expand_env
 self.path = expand_env(config["path"])   # "${workspace}/data/x.csv"
 ```
 
@@ -319,11 +319,11 @@ Studio 是两层进程：
 | POST | `/api/debug/stop` | 请求 `{"session":"<id>"}` → `{"ok":true}` |
 | GET | `/`、`/static/*` | 回 `studio/web/` 下的文件（`/` 回 `index.html`） |
 
-`engine` 是引擎版本字符串（取自 `engine/__init__.py` 的 `__version__`），**示例里的数字随发版变化，不属于契约**；`plugins` / `components` 是当前加载的插件数与组件数。
+`engine` 是引擎版本字符串（取自 `iceengine/__init__.py` 的 `__version__`），**示例里的数字随发版变化，不属于契约**；`plugins` / `components` 是当前加载的插件数与组件数。
 
 `input_schema` 每项额外带 `type_labels`（短名数组），`output_schema` 每项额外带 `type_label`，供界面显示。
 
-**执行方式**：`/api/validate` 与 `/api/run` 都把 `workflow` 写进系统临时目录，起 `python -m engine <validate|run> <flow> --json-out <tmp> --lenient` 子进程执行（cwd=项目根；项目 `plugins/` 存在时每次执行现拼 `--plugins-dir`，`-e` 原样透传），工作流代码**不在项目服务进程里跑**。`/api/run` 在同一项目内串行（第二个请求排队），执行期间 `/api/health` 等其它接口照常响应；`/api/validate` 不占这把锁。子进程崩溃（结果文件没写出来）时 `/api/run` 回 `200` + `ok:false`：`errors` 第一条是「子进程异常退出（exit <code>）」，后面是 stderr 尾部，`nodes` 为 `[]`，项目服务本身存活。起子进程就失败（解释器路径不对、项目目录已删等）与崩溃同口径：`200` + `ok:false`，`errors` 形如「子进程启动失败：[Errno 2] 系统找不到指定的文件。（python.exe）」，`nodes` 为 `[]`、`resources` 为 `null`，不回 500（`/api/validate` 的启动失败同样回 `200` + `ok:false`，只是载荷没有 `nodes` / `resources`）。
+**执行方式**：`/api/validate` 与 `/api/run` 都把 `workflow` 写进系统临时目录，起 `python -m iceengine <validate|run> <flow> --json-out <tmp> --lenient` 子进程执行（cwd=项目根；项目 `plugins/` 存在时每次执行现拼 `--plugins-dir`，`-e` 原样透传），工作流代码**不在项目服务进程里跑**。`/api/run` 在同一项目内串行（第二个请求排队），执行期间 `/api/health` 等其它接口照常响应；`/api/validate` 不占这把锁。子进程崩溃（结果文件没写出来）时 `/api/run` 回 `200` + `ok:false`：`errors` 第一条是「子进程异常退出（exit <code>）」，后面是 stderr 尾部，`nodes` 为 `[]`，项目服务本身存活。起子进程就失败（解释器路径不对、项目目录已删等）与崩溃同口径：`200` + `ok:false`，`errors` 形如「子进程启动失败：[Errno 2] 系统找不到指定的文件。（python.exe）」，`nodes` 为 `[]`、`resources` 为 `null`，不回 500（`/api/validate` 的启动失败同样回 `200` + `ok:false`，只是载荷没有 `nodes` / `resources`）。
 
 stderr 尾部经脱敏，规则按顺序执行（顺序即语义）：① 已知前缀替换为占位符——项目根 → `<project>`、仓库根 → `<studio>`、Python 前缀 → `<python>`、用户主目录 → `<home>`，大小写不敏感、正反斜杠都认、前缀后允许句点（如 `<project>.`，不残留 basename），保留其后的相对路径部分；② 字面量 `~`（后接 `/` 或 `\`）替换为 `<home>`，其后的相对路径保留；③ 引号内的盘符路径整段替换为 `<path>`（允许空格）；④ 裸盘符路径替换到第一个空格前，仅当空格后的段还带分隔符时继续（`C:\data 不存在` 只吃 `C:\data`，`C:\Program Files\app\x.py` 整段吃掉）；⑤ 反斜杠 UNC → `<path>`；⑥ 正斜杠 UNC（`//server/share/...`）→ `<path>`，前面是 `:` 的 URL scheme（`http://`、`file://`）跳过；⑦ repr 留下的连续两个以上反斜杠收成一个。路径后的中文与标点保留（如 `<path>：导入失败`），不吞异常类型与诊断信息。因此响应里不含宿主机绝对路径、用户名或目录结构。
 
@@ -343,9 +343,9 @@ stderr 尾部经脱敏，规则按顺序执行（顺序即语义）：① 已知
 
 调试是**子进程 + 钩子**，Studio 自己不 import 引擎跑图。前端拿到 `port`/`token` 后直连钩子的 WebSocket（§9.6），Studio 只负责起和杀。
 
-- `start`：把请求里的 `workflow` 原样写进系统临时目录的 JSON，`secrets` 随机 token，spawn `python -m engine run --hook hooks/http_debug -e workspace=<项目根> -e hook_port=0 -e hook_port_file=<临时目录>/debug_<session>.port -e hook_token=<token> <临时文件>`；**Studio 不自己挑端口**，只等钩子把 bind 时的实际端口写进那个文件（**超时 10 秒**，超时杀子进程、删临时文件、回 `ok:false`，并把子进程 stderr 尾部带进 `errors`）。子进程提前崩同样立刻失败，不等满超时。
+- `start`：把请求里的 `workflow` 原样写进系统临时目录的 JSON，`secrets` 随机 token，spawn `python -m iceengine run --hook hooks/http_debug -e workspace=<项目根> -e hook_port=0 -e hook_port_file=<临时目录>/debug_<session>.port -e hook_token=<token> <临时文件>`；**Studio 不自己挑端口**，只等钩子把 bind 时的实际端口写进那个文件（**超时 10 秒**，超时杀子进程、删临时文件、回 `ok:false`，并把子进程 stderr 尾部带进 `errors`）。子进程提前崩同样立刻失败，不等满超时。
   - 为什么不「先挑空闲端口再连一下」：端口在挑选和真正 bind 之间会被别人占走，而「连得上」无法区分自己的钩子和别人的监听——那会把别人的钩子当成就绪（已踩过，偶发 WebSocket 1000 关闭）。端口由 bind 分配、文件由钩子写完，窗口不存在。
-- **子进程 cwd = 项目根**，仓库根经 `PYTHONPATH` 注入（cwd 不再是仓库根，否则 `-m engine` 找不到）。`${workspace}` 显式传项目根，且排在其他 `-e` 之前，用户自己的覆盖仍然生效。
+- **子进程 cwd = 项目根**，仓库根经 `PYTHONPATH` 注入（cwd 不再是仓库根，否则 `-m iceengine` 找不到）。`${workspace}` 显式传项目根，且排在其他 `-e` 之前，用户自己的覆盖仍然生效。
 - **插件必须原样透传**：项目根下有 `plugins/` 时追加 `--plugins-dir <项目根>/plugins`，与 Studio 主进程加载的是同一批插件目录；否则调试子进程看到的插件跟主进程不一致，那种差异以后极难查。`-e` 同样原样透传。（插件根目录的**存在性**在项目服务启动时判断：启动后才新建 `plugins/` 根目录的，要 restart 项目才进入调试子进程；根目录已存在时，每次 `debug/start` 新起的子进程都会重扫内容，改代码 / 新增插件子目录重开调试即生效。）
 - **同一时刻只允许一个调试会话**；新 `start` 先按 `stop` 流程关掉旧的。
 - `stop`：先 `POST http://127.0.0.1:<port>/shutdown` 让它自己退，等 3 秒；仍未退则终止（terminate），最多再等 3 秒后强杀；删临时文件。未知 `session` 回 `ok:false`。
@@ -378,13 +378,13 @@ base: '/static/'      // 构建时生效，dev 用 '/'
 
 | 用途 | 命令 |
 |---|---|
-| 命令行引擎 | `python -m engine run <json>` / `validate` / `plugins` |
-| 命令行引擎（安装后） | `engine run <json>` / `validate` / `plugins`（与 `python -m engine` 等价） |
-| 指定插件目录 | `python -m engine run -p <dir> <json>` |
-| 指定环境变量 | `python -m engine -e DATA_DIR=D:\data -e MODEL_DIR=D:\models run <json>` |
-| 挂执行钩子 | `python -m engine run --hook <钩子路径> -e hook_port=<端口> -e hook_token=<token> <json>`（`http_debug` 还要 `-e hook_port_file=<文件>`，`hook_port=0` 即系统分配） |
-| 结构化结果落盘 | `python -m engine run <json> --json-out <path>`（`validate` 同） |
-| 宽容加载插件 | `python -m engine run <json> --lenient`（`validate` 同） |
+| 命令行引擎 | `python -m iceengine run <json>` / `validate` / `plugins` |
+| 命令行引擎（安装后） | `iceengine run <json>` / `validate` / `plugins`（与 `python -m iceengine` 等价） |
+| 指定插件目录 | `python -m iceengine run -p <dir> <json>` |
+| 指定环境变量 | `python -m iceengine -e DATA_DIR=D:\data -e MODEL_DIR=D:\models run <json>` |
+| 挂执行钩子 | `python -m iceengine run --hook <钩子路径> -e hook_port=<端口> -e hook_token=<token> <json>`（`http_debug` 还要 `-e hook_port_file=<文件>`，`hook_port=0` 即系统分配） |
+| 结构化结果落盘 | `python -m iceengine run <json> --json-out <path>`（`validate` 同） |
+| 宽容加载插件 | `python -m iceengine run <json> --lenient`（`validate` 同） |
 | 起 Web 服务 | `python -m studio`（落地页，默认 8765；项目进程由它拉起） |
 | 起运行平台 | `python -m wfplatform`（默认 8680；`list` / `submit` / `info` / `run` / `delete` 与接口见 `docs/skill/references/platform.md`） |
 | 构建前端 | `python tools/build_web.py` |
@@ -405,11 +405,11 @@ base: '/static/'      // 构建时生效，dev 用 '/'
 
 ## 9. 执行钩子
 
-引擎只提供**事件表与分发器**（`engine/hooks.py`）。具体钩子一个都不放进 `engine/`，都在 `hooks/<名字>/`，与 `plugins/` 平级，不进引擎包。
+引擎只提供**事件表与分发器**（`iceengine/hooks.py`）。具体钩子一个都不放进 `iceengine/`，都在 `hooks/<名字>/`，与 `plugins/` 平级，不进引擎包。
 
 ### 9.1 加载与注册
 
-`python -m engine run --hook <路径> <json>`，v1 只允许一个 `--hook`，重复指定报错。
+`python -m iceengine run --hook <路径> <json>`，v1 只允许一个 `--hook`，重复指定报错。
 
 - 路径是目录：找 `hook.py`，没有就找 `__init__.py`；是文件：直接加载。**目录里有 `__init__.py` 时按 Python 包加载**，可以用 `from .xxx import ...` 拆成多个文件；单文件 `hook.py` 只适合小钩子。
 - 模块必须有 `install(ctx)`。缺了报错退出，不做静默降级。
@@ -494,7 +494,7 @@ def run(workflow, registry, on_node_done=None) -> dict[str, NodeResult]
 
 ### 9.5 官方钩子：`hooks/result_file/`
 
-只注册 `run_end`，把结果写进 `hook_result_path` 指定的 JSON。**`install` 阶段就检查这个变量，没设直接报错退出，不开跑**（别等跑完才抱怨）。真实对象用 `engine.preview.preview()` 转成字符串——JSON 装不下 DataFrame。
+只注册 `run_end`，把结果写进 `hook_result_path` 指定的 JSON。**`install` 阶段就检查这个变量，没设直接报错退出，不开跑**（别等跑完才抱怨）。真实对象用 `iceengine.preview.preview()` 转成字符串——JSON 装不下 DataFrame。
 
 ```json
 {"status":"ok","error":null,"order":["n1","n2"],
@@ -533,7 +533,7 @@ WebSocket 服务，Studio 的调试器直连。引擎启动后**不自动跑任�
 {"type":"inspect","data":{"node":"n1","inputs":{"data":"shape=(60, 2)…"},"outputs":{"table":"shape=(60, 2)…"}}}
 ```
 
-`inspect` 是**只读**命令：不执行节点、不改任何状态。`inputs` 按工作流连线从上游已产出的值解析，`outputs` 取该节点已完成的结果；**没有值的端口不出现**（刚连上时两个字典都可能为空，这不是错误）。文本由 `engine.preview.detail()` 生成，比 `state` 里的短摘要详细（表格给 shape、列名、dtype、前 20 行与数值列 `describe()`；模型给类型与参数；其余按类型多给几行），**单个端口文本上限 16384 个字符**（与 `preview()` 的 `MAX_CHARS` 同口径，按字符不按字节），超出截断并在末尾注明。未知节点回 `error`（`未知节点：n1`）。
+`inspect` 是**只读**命令：不执行节点、不改任何状态。`inputs` 按工作流连线从上游已产出的值解析，`outputs` 取该节点已完成的结果；**没有值的端口不出现**（刚连上时两个字典都可能为空，这不是错误）。文本由 `iceengine.preview.detail()` 生成，比 `state` 里的短摘要详细（表格给 shape、列名、dtype、前 20 行与数值列 `describe()`；模型给类型与参数；其余按类型多给几行），**单个端口文本上限 16384 个字符**（与 `preview()` 的 `MAX_CHARS` 同口径，按字符不按字节），超出截断并在末尾注明。未知节点回 `error`（`未知节点：n1`）。
 
 节点状态**只有 `state` 一条通道**：不再有独立的 `event` 推送（`node_end` 的全部信息——`status`/`duration_ms`/`outputs`/`error`——都在节点级 `state` 里，两套就是漂移的起点）。§9.2 的 `node_end` **引擎事件**照旧，那是给所有钩子用的。
 
@@ -554,7 +554,7 @@ v1 一个钩子、无断点（"继续"就是跑到结束）、调试期间改图
 | `run_log_dir` | 是 | 记录目录，不存在则创建。`install` 阶段检查：目录建不出来或不可写 → 报错退出 |
 | `run_log_label` | 否 | 人类标签（运行平台传图的 name），写进 `label` |
 | `run_log_source` | 否 | 工作流来源（运行平台传 `flow.json` 路径），写进 `source`。`workflow_loaded` 的 `path` 在「从对象加载」时是空串，故单独给 |
-| `run_log_max_chars` | 否 | 单个端口预览上限，默认 **600**（= `engine.preview.preview()` 自身的 `MAX_CHARS`）；**只能调小**，调大没有效果，因为 `preview()` 已经先截到 600 |
+| `run_log_max_chars` | 否 | 单个端口预览上限，默认 **600**（= `iceengine.preview.preview()` 自身的 `MAX_CHARS`）；**只能调小**，调大没有效果，因为 `preview()` 已经先截到 600 |
 
 用到的事件：`workflow_loaded`（只读留原始 `workflow`，用来算末端节点，不写回）、`env_ready`（只读留合并后的 `env`，脱敏后入档）、以及 `serve(execution)`（见 §9.1）——**用它驱动整轮**：先 `execution.run_all()`，再在 `finally` 里写记录。
 
@@ -596,7 +596,7 @@ v1 一个钩子、无断点（"继续"就是跑到结束）、调试期间改图
 | `label` | str \| null | 来自 `run_log_label` |
 | `source` | str \| null | 来自 `run_log_source`，都没有则 `null` |
 | `input.env` | object | 合并后的运行环境（工作流 `env` + `-e`），**已脱敏** |
-| `output` | object | **末端节点**（出度为 0 的节点，按拓扑序）的 `端口 → 预览`；无值的端口不出现。预览用 `engine.preview.preview()`，与 `result_file` 同口径 |
+| `output` | object | **末端节点**（出度为 0 的节点，按拓扑序）的 `端口 → 预览`；无值的端口不出现。预览用 `iceengine.preview.preview()`，与 `result_file` 同口径 |
 | `errors` | object | `节点 id → 失败原因`，取自 `execution.errors`。**不记节点入参出参**（运行级日志与节点级日志是两件事，后者不做） |
 | `error` | str \| null | 本轮被异常打断的原因（`run_all()` 抛出的原文），此时 `output` 为空、能填的字段照填。**v1 边界：初始化/校验阶段就失败时不产生记录**——那时 `prepare` 已经抛出、`serve` 还没被调用，钩子根本没接管运行（要覆盖这一段就得加引擎入口，v1 不做） |
 | `truncated` | bool | 记录被截断过即 `true` |

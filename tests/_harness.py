@@ -15,9 +15,9 @@ import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from engine.registry import Registry
-from engine.runner import run
-from engine.workflow import validate
+from iceengine.registry import Registry
+from iceengine.runner import run
+from iceengine.workflow import validate
 
 RUN_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
 
@@ -272,7 +272,7 @@ def invoke(registry, plugin, name, config=None, **inputs):
     直接调组件时必须先补默认值，否则要么 KeyError，要么测试自己手抄一份默认值、
     改产品默认值时悄无声息地脱节。
     """
-    from engine.schema import fill_defaults
+    from iceengine.schema import fill_defaults
 
     entry = registry.get_component(plugin, name)
     if entry is None:
@@ -418,7 +418,7 @@ def plugin_source(
         lines.extend(extra.rstrip("\n").splitlines())
     lines.extend(
         [
-            "from engine.public import Component",
+            "from iceengine.public import Component",
             "",
             f'PLUGIN_NAME = "{name}"',
             f'PLUGIN_VERSION = "{version}"',

@@ -1,4 +1,4 @@
-"""engine.cli 命令行退出码与输出测试（同进程调用，不拉子进程）。
+"""iceengine.cli 命令行退出码与输出测试（同进程调用，不拉子进程）。
 
 直接运行：python tests/test_cli.py
 """
@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.cli import _force_utf8, main as cli_main
-from engine import cli as cli_mod
+from iceengine.cli import _force_utf8, main as cli_main
+from iceengine import cli as cli_mod
 
 from _harness import (
     DEMO_WORKFLOW,

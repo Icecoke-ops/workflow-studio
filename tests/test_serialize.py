@@ -1,4 +1,4 @@
-"""engine.serialize 的边界测试：载荷形状、值类型降级、循环/超深/代理项、按行截断。
+"""iceengine.serialize 的边界测试：载荷形状、值类型降级、循环/超深/代理项、按行截断。
 
 直接运行：python tests/test_serialize.py
 
@@ -21,11 +21,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine import __version__ as ENGINE_VERSION
-from engine import runner
-from engine.registry import Registry
-from engine.serialize import serialize
-from engine.workflow import validate
+from iceengine import __version__ as ENGINE_VERSION
+from iceengine import runner
+from iceengine.registry import Registry
+from iceengine.serialize import serialize
+from iceengine.workflow import validate
 
 from _harness import RUN_ID_RE, check, expect_raises, run_cases
 

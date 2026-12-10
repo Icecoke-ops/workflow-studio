@@ -11,7 +11,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from engine.public import preview
+from iceengine.public import preview
 
 VERSION = 1
 DEFAULT_MAX_CHARS = 600

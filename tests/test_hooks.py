@@ -1,4 +1,4 @@
-"""engine.hooks 执行钩子测试（契约：docs/CONTRACT.md 第 9 节）。
+"""iceengine.hooks 执行钩子测试（契约：docs/CONTRACT.md 第 9 节）。
 
 只按契约写，不按当前实现写：契约与实现不一致时按契约断言，失败项在汇报里单列。
 直接运行：python tests/test_hooks.py
@@ -20,17 +20,17 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine import hooks as hooks_mod
-from engine.errors import (
+from iceengine import hooks as hooks_mod
+from iceengine.errors import (
     ExecutionError,
     HookError,
     MissingInput,
     RunAborted,
     ValidationFailed,
 )
-from engine.registry import Registry
-from engine.runner import Execution, execute, run
-from engine.workflow import validate
+from iceengine.registry import Registry
+from iceengine.runner import Execution, execute, run
+from iceengine.workflow import validate
 
 from _harness import check, env_guard, expect_raises, run_cases, write_plugin
 
@@ -72,7 +72,7 @@ BEFORE_EXECUTION_EVENTS = {
 # ---------------------------------------------------------------------------
 
 _PLUGIN_SOURCE = '''\
-from engine.public import Component, PredictorModel
+from iceengine.public import Component, PredictorModel
 
 PLUGIN_NAME = "hk1"
 PLUGIN_VERSION = "1.0"
@@ -406,7 +406,7 @@ def _run_cli(args, tmp):
     env["PYTHONIOENCODING"] = "utf-8"
     with open(log_path, "wb") as handle:
         completed = subprocess.run(
-            [sys.executable, "-m", "engine", *args],
+            [sys.executable, "-m", "iceengine", *args],
             cwd=str(ROOT),
             env=env,
             stdout=handle,
@@ -1489,7 +1489,7 @@ def case_inspect_while_busy():
 
 def case_inspect_shape():
     """inputs 按连线从已产出的 values 取（没值不出现）；outputs 只含本节点端口。"""
-    from engine.preview import detail
+    from iceengine.preview import detail
 
     debugger, execution = _inspect_fixture()
     client = _FakeClient()
@@ -1587,7 +1587,7 @@ def _check_hook_rejected(tmp, fake_dir, version, prelude=""):
         "pip install -r requirements.txt",
     ):
         check(fragment in output, f"输出应含 {fragment!r}：{output}")
-    check("engine.errors.HookError" in output, f"应抛 HookError：{output}")
+    check("iceengine.errors.HookError" in output, f"应抛 HookError：{output}")
 
 
 def case_websockets_version_mismatch():

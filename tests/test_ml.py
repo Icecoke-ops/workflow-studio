@@ -22,9 +22,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine import __version__ as ENGINE_VERSION
-from engine.public import PredictorModel
-from engine.registry import Registry
+from iceengine import __version__ as ENGINE_VERSION
+from iceengine.public import PredictorModel
+from iceengine.registry import Registry
 
 from _harness import (
     check,
@@ -165,7 +165,7 @@ def case_save_load_roundtrip():
 
 
 def case_save_load_cross_process():
-    """新起一个 engine run 进程加载同一模型文件，指标表仍逐字节一致。"""
+    """新起一个 iceengine run 进程加载同一模型文件，指标表仍逐字节一致。"""
     with tempfile.TemporaryDirectory(prefix="engine_ml_model_process_") as tmp:
         root = Path(tmp)
         model = train("LinearRegression", registry=persistence_registry())
@@ -264,7 +264,7 @@ def case_save_load_cross_process():
         env["PYTHONIOENCODING"] = "utf-8"
         with open(log_path, "wb") as handle:
             completed = subprocess.run(
-                [sys.executable, "-m", "engine", "run", str(workflow_path)],
+                [sys.executable, "-m", "iceengine", "run", str(workflow_path)],
                 cwd=tmp,
                 env=env,
                 stdout=handle,

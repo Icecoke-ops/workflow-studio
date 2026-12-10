@@ -30,7 +30,7 @@ wfplatform/workspace/
 # 模块级规则不含本机路径，提交后所有 worktree 都能加载。
 .internal/
 AGENTS.md
-!engine/AGENTS.md
+!iceengine/AGENTS.md
 !studio/AGENTS.md
 !wfplatform/AGENTS.md
 !plugins/AGENTS.md

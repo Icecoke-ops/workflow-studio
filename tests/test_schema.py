@@ -1,4 +1,4 @@
-"""engine.schema 参数 / 端口 schema 校验测试。
+"""iceengine.schema 参数 / 端口 schema 校验测试。
 
 直接运行：python tests/test_schema.py
 """
@@ -11,9 +11,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine import schema as schema_mod
-from engine.errors import SchemaError
-from engine.registry import Registry
+from iceengine import schema as schema_mod
+from iceengine.errors import SchemaError
+from iceengine.registry import Registry
 
 from _harness import check, expect_raises, run_cases, write_plugin
 
@@ -293,7 +293,7 @@ def case_output_schema_errors():
 # ---- 加载时校验：临时插件把 schema 写错，Registry.load 要抛 SchemaError ----
 
 _BAD_PLUGIN_SOURCE = '''\
-from engine.public import Component
+from iceengine.public import Component
 
 PLUGIN_NAME = "%(name)s"
 PLUGIN_VERSION = "1.0"
