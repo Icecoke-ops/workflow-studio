@@ -464,6 +464,82 @@ def case_bad_file_skipped():
     check(status == 200, f"坏文件不影响其它记录的详情：{status} {payload!r}")
 
 
+def case_bad_records_not_delivered():
+    """§3 交付口径：字段读不出来的记录整条跳过、不下发；``v > 1`` 与 ``truncated`` 照发。
+
+    坏记录指「缺 run_id / run_id 为空 / started_at 解析不了」——列表里会变成前端的
+    ``null`` 行 key 或排不了序，所以不交。``v: 2`` 是版本更高、``truncated: true`` 是
+    预览被截断，两者都不是坏记录，必须照发（别把过滤写宽）。
+    """
+    uuid = _runs_api()
+    directory = _clear_runs(uuid)
+    base = datetime.now().astimezone()
+
+    # 3/4/5：正常、v=2、截断——三条都必须下发，按 started_at 新到旧排
+    good_ids = [
+        "20260106-100000-hhhh",  # 截断
+        "20260106-110000-iiii",  # v=2
+        "20260106-120000-jjjj",  # 正常
+    ]
+    _put(
+        _record(
+            good_ids[0],
+            _iso(base - timedelta(hours=3)),
+            truncated=True,
+            output={"n1": "<过长，已省略>"},
+        ),
+        directory,
+    )
+    _put(_record(good_ids[1], _iso(base - timedelta(hours=2)), v=2), directory)
+    _put(_record(good_ids[2], _iso(base - timedelta(hours=1))), directory)
+
+    # 1：缺 run_id（键没写 / 写成空串），各一条；文件名仍要有，靠 label 定位
+    no_key = _record("placeholder", _iso(base))
+    no_key.pop("run_id")
+    no_key["label"] = "探针-缺-run_id"
+    (directory / "20260106-130000-noid.json").write_text(
+        json.dumps(no_key, ensure_ascii=False), encoding="utf-8"
+    )
+    empty_id = _record("", _iso(base - timedelta(minutes=30)))
+    empty_id["label"] = "探针-空-run_id"
+    (directory / "20260106-133000-empty.json").write_text(
+        json.dumps(empty_id, ensure_ascii=False), encoding="utf-8"
+    )
+
+    # 2：started_at 不可解析
+    bad_time = _record("20260106-140000-ktime", "badtime")
+    bad_time["label"] = "探针-坏时间"
+    _put(bad_time, directory)
+
+    status, payload = _json("GET", f"/api/graphs/{uuid}/runs")
+    check(status == 200, f"有坏记录时列表应 200（整条跳过），实际 {status}：{payload!r}")
+    check(isinstance(payload, list), f"列表成功体是裸数组：{payload!r}")
+    delivered = [item.get("run_id") for item in payload]
+    check(
+        delivered == list(reversed(good_ids)),
+        f"只下发正常/v=2/截断三条且新到旧，实际 {delivered}",
+    )
+    check(
+        all(isinstance(item.get("run_id"), str) and item["run_id"] for item in payload),
+        f"列表里不许出现 null/空 run_id 的行：{[item.get('run_id') for item in payload]}",
+    )
+    labels = [item.get("label") for item in payload]
+    for marker in ("探针-缺-run_id", "探针-空-run_id", "探针-坏时间"):
+        check(marker not in labels, f"读不出来的记录不该下发，但列表里有 {marker!r}：{labels}")
+    check(
+        len(payload) == len(good_ids),
+        f"应恰好下发 {len(good_ids)} 条（坏记录一条都不占位），实际 {len(payload)} 条："
+        f"{[item.get('run_id') for item in payload]}",
+    )
+
+    # 详情口径同步：缺字段的记录按 404 处理，不是 200 + null
+    status, payload = _json("GET", f"/api/graphs/{uuid}/runs/{bad_time['run_id']}")
+    check(
+        status == 404,
+        f"坏 started_at 的 run_id 详情应 404（与列表同口径），实际 {status}：{payload!r}",
+    )
+
+
 def case_unknown_version_returned():
     """不认识的 v：原样返回，不崩、不 500、不改写。"""
     uuid = _runs_api()
@@ -703,6 +779,7 @@ CASES = [
     ("未知 run_id → 404 + {ok:false,error}", case_unknown_run_id_404),
     ("图不存在 → 404 + {ok:false}", case_unknown_graph_404),
     ("单个文件坏 JSON：跳过继续，不整页 500", case_bad_file_skipped),
+    ("缺 run_id / 坏 started_at 的记录不下发；v=2 与截断照发", case_bad_records_not_delivered),
     ("不认识的 v：原样返回不崩", case_unknown_version_returned),
     ("读出口脱敏：详情/列表不含宿主机绝对路径", case_readout_scrubbed),
     ("DELETE /runs：{ok:true} 且之后为空", case_delete_clears_runs),
