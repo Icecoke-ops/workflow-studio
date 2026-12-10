@@ -78,6 +78,7 @@ class _SearchBase(Component):
         self.metric = "r2"
         self.rng = None
         self.deadline = None
+        self.evaluations = 0
         self.cache = {}
         self.history = []
         self.failures = 0
@@ -131,6 +132,7 @@ class _SearchBase(Component):
         self.rng = random.Random(self.config["seed"])
         limit = float(self.config.get("max_seconds") or 0)
         self.deadline = time.monotonic() + limit if limit > 0 else None
+        self.evaluations = 0
         self.cache = {}
         self.history = []
         self.failures = 0
@@ -143,6 +145,13 @@ class _SearchBase(Component):
         key = genome_key(params)
         if key in self.cache:
             return self.cache[key]
+        # 预算按“候选”而不是“代”来卡：一代就是 population 次训练，只在代首
+        # 检查会让一轮慢模型把所有剩余时间烧光。到点后返回未得分占位，调用方
+        # 的轮循环随即退出，历史里最多留下一轮不完整的记录。
+        # 第一个候选不受限：预算极小时也要有“当前最优”可返回。
+        if self.evaluations and not self.time_left():
+            return -math.inf
+        self.evaluations += 1
         score = -math.inf
         candidate = None
         try:

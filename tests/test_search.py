@@ -1,6 +1,8 @@
 """参数搜索插件测试：用不依赖 sklearn 的假模型验证 GA / ACO / SA / PSO。"""
 
+import math
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -61,6 +63,21 @@ class ExplodingModel(LinearModel):
         raise RuntimeError("参数组合不可训练")
 
 
+class SlowModel(LinearModel):
+    """fit 带固定延迟并计数：验证 max_seconds 是按候选截断，而不是跑完一整代。"""
+
+    delay = 0.01
+    fits = 0
+
+    def with_params(self, **params):
+        return SlowModel({**self.params, **params})
+
+    def fit(self, x, y):
+        SlowModel.fits += 1
+        time.sleep(self.delay)
+        return self
+
+
 def _data():
     x = np.linspace(0.0, 1.0, 40).reshape(-1, 1)
     y = (3.0 * x[:, 0] + 2.0).reshape(-1, 1)
@@ -73,11 +90,11 @@ def _component(name, config):
     return entry.cls(config)
 
 
-def _run(name, config):
+def _run(name, config, model=None):
     x, y = _data()
     component = _component(name, config)
     return component.invoke(
-        model=LinearModel(),
+        model=LinearModel() if model is None else model,
         x_train=x,
         y_train=y,
         x_valid=x,
@@ -99,6 +116,76 @@ def _assert_result(result, minimum, label):
     )
     check(len(history) >= 1, f"{label} 至少应有一代历史")
     return result
+
+
+def _budget_configs(max_seconds):
+    """四个算法同一套“很宽的搜索”：一轮 20 个候选，不截断的话每个都要跑几百次训练。"""
+    return {
+        "GeneticSearch": {
+            "population": 20,
+            "generations": 20,
+            "crossover_rate": 0.8,
+            "mutation_rate": 0.3,
+            "mutation_scale": 0.3,
+            "elite": 1,
+            "metric": "r2",
+            "seed": 7,
+            "max_seconds": max_seconds,
+        },
+        "AntColonySearch": {
+            "ants": 20,
+            "iterations": 20,
+            "bins": 10,
+            "evaporation": 0.5,
+            "pheromone_weight": 1.0,
+            "deposit": 1.0,
+            "metric": "r2",
+            "seed": 5,
+            "max_seconds": max_seconds,
+        },
+        "ParticleSwarmOptimization": {
+            "swarm": 20,
+            "iterations": 20,
+            "inertia": 0.7,
+            "cognitive": 1.5,
+            "social": 1.5,
+            "velocity": 0.2,
+            "metric": "r2",
+            "seed": 9,
+            "max_seconds": max_seconds,
+        },
+        "SimulatedAnnealing": {
+            "iterations": 200,
+            "initial_temp": 0.1,
+            "cooling": 0.99,
+            "step": 0.3,
+            "metric": "r2",
+            "seed": 3,
+            "max_seconds": max_seconds,
+        },
+    }
+
+
+def _planned_rounds(name, config):
+    """不截断时的历史行数：首轮 + generations / iterations。"""
+    if name == "AntColonySearch":
+        return config["iterations"]
+    if name == "SimulatedAnnealing":
+        return config["iterations"] + 1
+    if name == "ParticleSwarmOptimization":
+        return config["iterations"] + 1
+    return config["generations"] + 1
+
+
+def _planned_evaluations(name, config):
+    """不截断时的评估次数上限；缓存命中只会更少。"""
+    if name == "GeneticSearch":
+        return config["population"] * _planned_rounds(name, config)
+    if name == "AntColonySearch":
+        return config["ants"] * _planned_rounds(name, config)
+    if name == "ParticleSwarmOptimization":
+        return config["swarm"] * _planned_rounds(name, config)
+    return _planned_rounds(name, config)
 
 
 def case_genetic_search():
@@ -193,6 +280,71 @@ def case_particle_swarm():
         },
     )
     _assert_result(result, 0.8, "PSO")
+
+
+def case_budget_stops_evaluating():
+    """max_seconds 到点就停手：预算只够 3 次慢训练，整轮 20 个候选不能全跑完。"""
+    budget = 0.03
+    # 到点那一刻正在训练的那个候选会跑完，再留一次抖动余量。按“轮/代开头”检查的
+    # 旧实现会跑满 20 个候选，这条断言就会变红。
+    allowed = int(budget / SlowModel.delay) + 2
+    # SA 一轮本来就是一个候选，截断前后表现一样；GA / ACO / PSO 才是这条断言的证人。
+    for name, config in _budget_configs(budget).items():
+        SlowModel.fits = 0
+        result = _run(name, config, model=SlowModel())
+        _assert_result(result, -math.inf, f"{name} 预算截断")
+        planned = _planned_evaluations(name, config)
+        rounds = _planned_rounds(name, config)
+        calls = SlowModel.fits
+        check(calls >= 1, f"{name} 至少要评估一个候选，实际 {calls} 次")
+        check(
+            calls <= allowed,
+            f"{name} 预算到点后仍在评估：{calls} 次（预算只够 {allowed} 次）",
+        )
+        check(
+            calls * 4 < planned,
+            f"{name} 预算到点后仍在评估：{calls} 次（不截断要 {planned} 次）",
+        )
+        check(
+            len(result["history"]) < rounds,
+            f"{name} 应在预算内提前收尾，实际跑满 {len(result['history'])} 轮",
+        )
+        iterations = list(result["history"]["iteration"])
+        check(
+            iterations == list(range(iterations[0], iterations[0] + len(iterations))),
+            f"{name} 历史轮次编号应连续：{iterations}",
+        )
+        check(
+            math.isfinite(result["best_score"]),
+            f"{name} 截断后仍应返回已评估候选的最优，实际 {result['best_score']}",
+        )
+
+
+def case_budget_zero_runs_full():
+    """max_seconds=0 不限制：慢模型也要把每一代跑满，历史轮次齐全。"""
+    config = {
+        "population": 3,
+        "generations": 2,
+        "crossover_rate": 0.8,
+        "mutation_rate": 0.3,
+        "mutation_scale": 0.3,
+        "elite": 1,
+        "metric": "r2",
+        "seed": 7,
+        "max_seconds": 0,
+    }
+    SlowModel.fits = 0
+    result = _run("GeneticSearch", config, model=SlowModel())
+    _assert_result(result, -math.inf, "max_seconds=0")
+    check(
+        list(result["history"]["iteration"]) == [0, 1, 2],
+        f"max_seconds=0 应跑满 generations+1 轮，实际 {list(result['history']['iteration'])}",
+    )
+    # 精英子代是缓存命中，不去数精确次数；只要多过 population*generations 就说明没被截断。
+    check(
+        SlowModel.fits >= config["population"] * config["generations"],
+        f"max_seconds=0 时不应截断，实际只评估了 {SlowModel.fits} 次",
+    )
 
 
 def case_unsupported_model():
@@ -422,6 +574,8 @@ CASES = [
     ("蚁群算法能搜索参数", case_ant_colony_search),
     ("模拟退火能搜索参数", case_simulated_annealing),
     ("粒子群能搜索参数", case_particle_swarm),
+    ("max_seconds 到点即停止评估候选", case_budget_stops_evaluating),
+    ("max_seconds=0 不截断任何一轮", case_budget_zero_runs_full),
     ("search 插件可直接搜索 ml.Ridge", case_search_real_ml_model),
     ("search 工作流端口类型可校验", case_search_workflow_validates),
     ("不支持的模型明确报错", case_unsupported_model),
