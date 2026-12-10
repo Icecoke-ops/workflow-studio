@@ -21,6 +21,7 @@ import queue
 import subprocess
 import sys
 import threading
+from collections import deque
 from pathlib import Path
 
 from iceengine.public import (
@@ -483,11 +484,20 @@ def _pump(worker):
                 pass
 
 
-def _drain(stream):
-    """stderr 必须有人读，否则子进程写满管道会卡死；内容不进任何返回。"""
+_STDERR_TAIL_LINES = 20  # 错误文案最多带几行子进程 stderr（有界，长日志不吃内存）
+
+
+def _drain(stream, sink):
+    """stderr 必须有人读，否则子进程写满管道会卡死；内容不进任何协议或返回值。
+
+    ``sink`` 只把最后几行收进 :class:`Worker` 的有界缓冲：子进程崩在插件里时，
+    退出码之外的唯一线索就是它 stderr 上的 traceback。
+    """
     try:
-        for _ in stream:
-            pass
+        for line in stream:
+            text = line.rstrip("\r\n")
+            if text.strip():
+                sink(text)
     except Exception:
         pass
 
@@ -513,6 +523,11 @@ class Worker:
         self._next_id = 0
         self._job = None
         self._stop_lock = threading.Lock()
+        # 子进程 stderr 的尾部：只给错误文案当诊断线索（不进任何 API 字段）。
+        # 有界：常驻子进程一天跑几百轮，日志可以很长，留最后几行就够定位了。
+        self._stderr = deque(maxlen=_STDERR_TAIL_LINES)
+        self._stderr_lock = threading.Lock()
+        self._drain_thread = None
         # 运行期用量：采样线程按采样间隔采，只记取到的值（None 不覆盖上一次）
         self._resources = {"cpu_ms": None, "peak_rss_mb": None}
         self._sample_lock = threading.Lock()
@@ -584,15 +599,19 @@ class Worker:
             raise WorkerError(f"无法启动执行子进程：{_reason(exc)}") from exc
         self._job = _attach_job(self._process)
         threading.Thread(target=_pump, args=(self,), daemon=True).start()
-        threading.Thread(
-            target=_drain, args=(self._process.stderr,), daemon=True
-        ).start()
+        self._drain_thread = threading.Thread(
+            target=_drain,
+            args=(self._process.stderr, self._stderr_append),
+            daemon=True,
+        )
+        self._drain_thread.start()
         threading.Thread(target=self._sample_loop, daemon=True).start()
 
     def wait_ready(self):
         if self._wait(config.INIT_TIMEOUT, "子进程启动").get("event") != "ready":
+            message = self._diagnose("执行子进程未按协议就绪", wait=0.2)
             self.stop()
-            raise WorkerError("执行子进程未按协议就绪")
+            raise WorkerError(message)
 
     def init(self):
         payload = {"cmd": "init"}
@@ -602,7 +621,9 @@ class Worker:
         event = self._wait(config.INIT_TIMEOUT, "初始化")
         if event.get("event") != "inited":
             self._kill()
-            raise WorkerError("执行子进程协议异常：期望 inited 事件")
+            raise WorkerError(
+                self._diagnose("执行子进程协议异常：期望 inited 事件", wait=0.2)
+            )
         if not event.get("ok"):
             raise WorkerError(event.get("error") or "图初始化失败")
 
@@ -621,15 +642,21 @@ class Worker:
             result = event.get("result")
             if event.get("id") != run_id or not isinstance(result, dict):
                 self._kill()
-                raise WorkerError("执行子进程返回的结果与请求不匹配")
+                raise WorkerError(
+                    self._diagnose("执行子进程返回的结果与请求不匹配", wait=0.2)
+                )
             return result
         if kind == "error":
             if event.get("id") != run_id:
                 self._kill()
-                raise WorkerError("执行子进程返回的错误与请求不匹配")
+                raise WorkerError(
+                    self._diagnose("执行子进程返回的错误与请求不匹配", wait=0.2)
+                )
             raise WorkerError(event.get("error") or "执行失败")
         self._kill()
-        raise WorkerError("执行子进程协议异常：期望 result 事件")
+        raise WorkerError(
+            self._diagnose("执行子进程协议异常：期望 result 事件", wait=0.2)
+        )
 
     def stop(self):
         # delete 与初始化线程可能同时停同一个子进程；串行化避免并发写管道。
@@ -659,6 +686,33 @@ class Worker:
         _close_job(job)
 
     # -- 内部 ------------------------------------------------------------
+    def _stderr_append(self, line):
+        with self._stderr_lock:
+            self._stderr.append(line)
+
+    def _stderr_tail(self, wait=0.0):
+        """最后几行 stderr（原文）。
+
+        ``wait`` 是给「子进程刚死 / 刚被 kill」留的收尾时间：读线程可能还差几
+        毫秒才读到 EOF，不留这点时间，最有用的最后一行最容易漏。
+        """
+        thread = self._drain_thread
+        if wait and thread is not None and thread.is_alive():
+            thread.join(wait)
+        with self._stderr_lock:
+            return list(self._stderr)
+
+    def _diagnose(self, message, wait=0.0):
+        """把 stderr 尾部接进错误文案，并整段过一遍 scrub（不露宿主机路径）。
+
+        只用于「进程崩了 / 协议对不上」这类从退出码看不出来的失败；正常路径的
+        事件、返回值与文案一个字都不变。
+        """
+        lines = self._stderr_tail(wait)
+        if lines:
+            message += f"；子进程 stderr 最后 {len(lines)} 行：\n" + "\n".join(lines)
+        return scrub(message, self.graph_dir, self.workspace)
+
     def _send(self, payload):
         process = self._process
         if process is None or process.stdin is None:
@@ -683,10 +737,14 @@ class Worker:
         if event is None:
             code = self._process.poll() if self._process is not None else None
             detail = "无退出码" if code is None else f"退出码 {code}"
-            raise WorkerError(f"执行子进程意外退出（{detail}）")
+            raise WorkerError(
+                self._diagnose(f"执行子进程意外退出（{detail}）", wait=0.2)
+            )
         if event.get("event") == "__garbage__":
             self._kill()
-            raise WorkerError("执行子进程输出了无法解析的协议数据")
+            raise WorkerError(
+                self._diagnose("执行子进程输出了无法解析的协议数据", wait=0.2)
+            )
         return event
 
     # -- 用量采样 --------------------------------------------------------

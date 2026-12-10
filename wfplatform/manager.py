@@ -256,28 +256,40 @@ class Manager:
         return self.get(graph.uuid)
 
     def delete(self, graph_uuid):
+        """删图：等这张图的 run 结束，再摘子进程、删目录与记录。
+
+        锁顺序与 :meth:`run` 完全一致——先 ``graph.lock``（同图 run 串行的那把），
+        再 ``self._lock``（全局表）。反过来先拿 ``self._lock`` 再去等 ``graph.lock``
+        会和 run 互等：run 在 ``graph.lock`` 里还要再拿一次 ``self._lock``。
+
+        要等一整个进行中的 run 是预期行为，最长 ``config.RUN_TIMEOUT``：delete 等的
+        是「目录和工作区不再被使用」，否则 Windows 上 rmtree 会和正在跑的子进程抢
+        文件（或者删完又被写回来）。等锁期间图仍在表里，新到的 run 会排队；等
+        ``removed`` 置上之后，排队的 run 拿到的是 NotFound。
+        """
         graph = self._find(graph_uuid)
-        with self._lock:
-            if graph.removed:
-                raise NotFound("图不存在")
-            graph.removed = True
-            # 无条件先摘掉子进程：初始化中 worker 可能刚启动但还没到 ready。
-            worker = graph.worker
-            graph.worker = None
-            graph.init_event.set()
-        if worker is not None:
-            worker.stop()
-        try:
-            self.store.delete(graph.uuid)
-        except StoreError as exc:
+        with graph.lock:
             with self._lock:
-                graph.removed = False
-                graph.status = "error"
-                graph.error = str(exc)
-            raise GraphError(str(exc)) from exc
-        self._drop_runs(graph.uuid)
-        with self._lock:
-            self._graphs.pop(graph.uuid, None)
+                if graph.removed:
+                    raise NotFound("图不存在")
+                graph.removed = True
+                # 无条件先摘掉子进程：初始化中 worker 可能刚启动但还没到 ready。
+                worker = graph.worker
+                graph.worker = None
+                graph.init_event.set()
+            if worker is not None:
+                worker.stop()
+            try:
+                self.store.delete(graph.uuid)
+            except StoreError as exc:
+                with self._lock:
+                    graph.removed = False
+                    graph.status = "error"
+                    graph.error = str(exc)
+                raise GraphError(str(exc)) from exc
+            self._drop_runs(graph.uuid)
+            with self._lock:
+                self._graphs.pop(graph.uuid, None)
         return graph.meta()
 
     def close(self):

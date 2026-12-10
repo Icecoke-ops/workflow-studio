@@ -12,7 +12,10 @@
 4. 取不到资源是 `null`，不是 `0`；
 5. `/runs`、`/runs/<run_id>`、`DELETE /runs`、`/flow` 不回归（完整 14 条在
    `tests/test_platform_runs.py`，这里只做形状抽查）；
-6. 红线：历史批次 `engine/` 与 `hooks/` 零改动；当前 `iceengine/` 无未提交改动、`wfplatform` 不 import `hooks`。
+6. 白盒（P2-1 / P2-2，只有这两条按实现写）：子进程崩溃的错误文案带上已脱敏的
+   stderr 尾部；`Manager.delete` 与 `run` 同锁顺序（先 `graph.lock` 再 `self._lock`），
+   会等进行中的 run 释放锁，删完后新请求拿到 NotFound；
+7. 红线：历史批次 `engine/` 与 `hooks/` 零改动；当前 `iceengine/` 无未提交改动、`wfplatform` 不 import `hooks`。
 
 `RUN_TIMEOUT` 调小靠**测试自己的注入方式**：把一份 `sitecustomize.py` 放进临时目录并置于
 `PYTHONPATH` 首位，进程启动即把 `wfplatform.config.RUN_TIMEOUT` 改成 1 秒——不要求实现为
@@ -42,7 +45,15 @@ for _entry in (str(ROOT), str(Path(__file__).resolve().parent)):
     if _entry not in sys.path:
         sys.path.insert(0, _entry)
 
-from _harness import check, free_port, port_open, run_cases, wait_until, write_zip
+from _harness import (
+    check,
+    expect_raises,
+    free_port,
+    port_open,
+    run_cases,
+    wait_until,
+    write_zip,
+)
 
 PLATFORM_ROOT = Path(os.environ.get("WF_TEST_PLATFORM_ROOT") or ROOT)
 
@@ -867,7 +878,257 @@ def case_runs_endpoints_unchanged():
 
 
 # ---------------------------------------------------------------------------
-# 6. 红线
+# 6. 白盒：子进程 stderr 尾部（P2-1）与 delete 的锁顺序（P2-2）
+# ---------------------------------------------------------------------------
+
+class _FakeStream:
+    """假 stderr 流：可迭代就够了，不涉及线程，结果完全确定。"""
+
+    def __init__(self, lines):
+        self._lines = list(lines)
+
+    def __iter__(self):
+        return iter(self._lines)
+
+
+class _FakeProcess:
+    """假子进程：只实现 ``Worker._wait`` / ``_kill`` / ``alive`` 用到的那几件事。"""
+
+    def __init__(self, code=1):
+        self._code = code
+        self.pid = 4242
+        self.stdin = None
+
+    def poll(self):
+        return self._code
+
+    def kill(self):
+        self._code = -9
+
+    def wait(self, timeout=None):
+        return self._code
+
+
+def case_worker_error_carries_stderr_tail():
+    """崩溃 / 协议垃圾的文案带最后几行 stderr（有界、已脱敏）；正常事件原样返回。"""
+    from wfplatform.worker import Worker, WorkerError, _STDERR_TAIL_LINES, _drain
+
+    tmp = Path(tempfile.mkdtemp(prefix="platform_stderr_"))
+    try:
+        graph_dir = tmp / "graph"
+        workspace = tmp / "workspace"
+        worker = Worker(graph_dir, workspace)
+        worker._process = _FakeProcess(code=3)
+
+        # 比上限多出几行：最早的必须被挤掉，最后的 traceback 必须留着
+        lines = [f"noise {index}" for index in range(_STDERR_TAIL_LINES + 5)]
+        source = graph_dir / "flow.json"
+        lines.append(f'  File "{source}", line 7, in invoke')
+        lines.append("RuntimeError: BOOM-SENTINEL")
+        _drain(_FakeStream(line + "\n" for line in lines), worker._stderr_append)
+
+        check(
+            len(worker._stderr_tail()) == _STDERR_TAIL_LINES,
+            f"stderr 尾部应有界在 {_STDERR_TAIL_LINES} 行，实际 {worker._stderr_tail()!r}",
+        )
+
+        # ① 意外退出：退出码之外还要能看到子进程 traceback
+        worker._events.put(None)
+        exc = expect_raises(
+            WorkerError,
+            lambda: worker._wait(1.0, "执行"),
+            "退出码 3",
+            "BOOM-SENTINEL",
+        )
+        text = str(exc)
+        check(
+            "noise 0" not in text,
+            f"尾部必须有界：最早的几行不该出现在文案里：{text!r}",
+        )
+        check(
+            f"noise {_STDERR_TAIL_LINES + 4}" in text,
+            f"最后几行必须带出来：{text!r}",
+        )
+        check(
+            "<graph>" in text and "flow.json" in text,
+            f"stderr 也要 scrub：图目录应换成 <graph> 且保留文件名：{text!r}",
+        )
+        check(
+            str(graph_dir) not in text and _ABS_PATH.search(text) is None,
+            f"错误文案不许漏宿主机绝对路径：{text!r}",
+        )
+
+        # ② 协议垃圾：同样带尾巴，且先收掉子进程
+        worker._events.put({"event": "__garbage__"})
+        expect_raises(
+            WorkerError,
+            lambda: worker._wait(1.0, "执行"),
+            "无法解析的协议数据",
+            "BOOM-SENTINEL",
+        )
+
+        # ③ 正常事件不带任何附加物（正常路径不变）
+        worker._events.put({"event": "result", "id": 1, "result": {"ok": True}})
+        event = worker._wait(1.0, "执行")
+        check(
+            event == {"event": "result", "id": 1, "result": {"ok": True}},
+            f"正常事件必须原样返回：{event!r}",
+        )
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+class _WatchedLock:
+    """可观察的 ``graph.lock``：谁先进、谁在等，测试不用 sleep 赌时序。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._state = threading.Lock()
+        self._attempts = 0
+        self.entered = threading.Event()  # 第一次拿到锁（run 开跑）
+        self.contended = threading.Event()  # 第二次尝试（delete 来等锁）
+
+    def __enter__(self):
+        with self._state:
+            self._attempts += 1
+            count = self._attempts
+        if count > 1:
+            self.contended.set()
+        self._lock.acquire()
+        if count == 1:
+            self.entered.set()
+        return self
+
+    def __exit__(self, *exc):
+        self._lock.release()
+        return False
+
+
+class _BlockingWorker:
+    """假 worker：``run`` 停在 Event 上，让 delete 真的去等 ``graph.lock``。"""
+
+    pid = 4242
+
+    def __init__(self):
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.stopped = 0
+
+    def begin_run(self):
+        pass
+
+    def resources(self):
+        return {"cpu_ms": None, "peak_rss_mb": None}
+
+    def run(self):
+        self.started.set()
+        self.release.wait(30)
+        return {"ok": True, "flow": {"run_id": "r1", "duration_ms": 1}}
+
+    def stop(self):
+        self.stopped += 1
+
+
+def case_delete_waits_for_inflight_run():
+    """delete 与 run 同锁顺序：等 run 释放图上锁后再删目录/记录，之后的 run 是 404。"""
+    import uuid as uuid_mod
+
+    from wfplatform import config as platform_config
+    from wfplatform.manager import Manager, NotFound, _Graph
+    from wfplatform.store import Store
+
+    tmp = Path(tempfile.mkdtemp(prefix="platform_delete_"))
+    saved_runs = platform_config.RUNS_DIR
+    platform_config.RUNS_DIR = tmp / "runs"  # 记录目录落到临时目录，不碰产品目录
+    worker = None
+    threads = []
+    try:
+        store = Store(graphs_dir=tmp / "graphs", workspace_dir=tmp / "workspace")
+        manager = Manager(store=store)
+        key = str(uuid_mod.uuid4())
+        store.graph_dir(key).mkdir(parents=True)
+        (store.graph_dir(key) / "flow.json").write_text("{}", encoding="utf-8")
+        store.ensure_workspace(key)
+        runs_dir = platform_config.RUNS_DIR / key
+        runs_dir.mkdir(parents=True)
+        (runs_dir / "r1.json").write_text("{}", encoding="utf-8")
+
+        graph = _Graph(
+            {"uuid": key, "name": "删除并发用例", "created_at": "2026-01-01T00:00:00+08:00"}
+        )
+        graph.status = "ready"
+        graph.lock = _WatchedLock()
+        worker = _BlockingWorker()
+        graph.worker = worker
+        manager._graphs[key] = graph
+
+        run_box = {}
+
+        def runner():
+            run_box["result"] = manager.run(key)
+
+        run_thread = threading.Thread(target=runner, daemon=True)
+        run_thread.start()
+        check(graph.lock.entered.wait(10), "run 应拿到 graph.lock")
+        check(worker.started.wait(10), "run 应已进入 worker.run()")
+
+        delete_box = {}
+
+        def deleter():
+            try:
+                delete_box["meta"] = manager.delete(key)
+            except BaseException as exc:  # 断言只看「有没有抛」，别吞掉
+                delete_box["error"] = exc
+
+        delete_thread = threading.Thread(target=deleter, daemon=True)
+        threads = [run_thread, delete_thread]
+        delete_thread.start()
+        check(
+            graph.lock.contended.wait(10),
+            "delete 应先去等 graph.lock（与 run 串行），而不是直接动目录",
+        )
+
+        # delete 卡在 graph.lock 上：目录、记录、表项都还在，也还没动子进程
+        check(
+            (store.graph_dir(key) / "flow.json").is_file(),
+            "run 还没结束，delete 不许先删图目录",
+        )
+        check(runs_dir.is_dir(), "run 还没结束，delete 不许先删运行记录")
+        check(manager.get(key)["uuid"] == key, "等锁期间图应仍在表里")
+        check(worker.stopped == 0, "run 还没结束，delete 不许先 stop 子进程")
+
+        worker.release.set()
+        run_thread.join(10)
+        delete_thread.join(10)
+        check(not run_thread.is_alive(), "run 应已返回")
+        check(not delete_thread.is_alive(), "delete 应在 run 之后完成")
+        check(
+            run_box.get("result", {}).get("ok") is True,
+            f"进行中的 run 应正常跑完（不被 delete 打断）：{run_box!r}",
+        )
+        check("error" not in delete_box, f"delete 不该失败：{delete_box!r}")
+        check(worker.stopped == 1, f"delete 应只停一次子进程，实际 {worker.stopped}")
+        check(not store.graph_dir(key).exists(), "图目录应被删掉")
+        check(not runs_dir.exists(), "运行记录目录应被删掉")
+        check(key not in manager._graphs, "记录应从表里摘掉")
+        check(
+            "uuid" in delete_box.get("meta", {}),
+            f"delete 应回被删图的 meta：{delete_box!r}",
+        )
+        # 之后的请求：图已不存在（接口层是 404）
+        expect_raises(NotFound, lambda: manager.run(key), "图不存在")
+        expect_raises(NotFound, lambda: manager.get(key), "图不存在")
+    finally:
+        if worker is not None:
+            worker.release.set()
+        for thread in threads:
+            thread.join(10)
+        platform_config.RUNS_DIR = saved_runs
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# 7. 红线
 # ---------------------------------------------------------------------------
 
 def _git(*args):
@@ -1071,6 +1332,8 @@ CASES = [
     ("其它失败体不许带 code：错误状态 / 正在初始化 409、图不存在 404", case_other_409_has_no_code),
     ("平台重启后：资源回 null 而不是 0", case_null_after_restart),
     ("/runs、/runs/<id>、DELETE、/flow 不回归", case_runs_endpoints_unchanged),
+    ("白盒：崩溃/协议异常的错误文案带 stderr 尾部（有界、已脱敏）", case_worker_error_carries_stderr_tail),
+    ("白盒：delete 等 run 释放 graph.lock 后再删，删完 run 是 404", case_delete_waits_for_inflight_run),
     ("GET /flow 读出口脱敏（env 与节点 config 都要换）", case_flow_readout_scrubbed),
     ("GET /flow 脱敏后结构不变（键/节点/非路径内容）", case_flow_structure_unchanged),
     ("红线：历史批次零改动 + 当前 iceengine/hooks 无脏改动", case_engine_and_hooks_untouched),
