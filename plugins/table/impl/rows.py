@@ -188,6 +188,20 @@ class ConcatTables(Component):
     def invoke(self, first, second):
         import pandas as pd
 
+        # 列集合不同时 pd.concat 会静默外连接、缺的补 NaN；用户以为只是接行。
+        missing = [column for column in first.columns if column not in second.columns]
+        extra = [column for column in second.columns if column not in first.columns]
+        if missing or extra:
+            parts = []
+            if missing:
+                parts.append(f"第二张表缺少 {missing}")
+            if extra:
+                parts.append(f"第二张表多出 {extra}")
+            raise ValueError(
+                "两张表的列不一致，不能直接纵向拼接："
+                + "，".join(parts)
+                + "；请先用「选择列」把列对齐"
+            )
         return {"table": pd.concat([first, second], ignore_index=self.ignore_index)}
 
 

@@ -129,6 +129,27 @@ def case_cast_column_bool_nullable_keeps_na():
     )
 
 
+def case_cast_column_numeric_datetime_rejected():
+    """数值转 datetime 会被当成 1970 年起的纳秒偏移，必须拒绝而不是静默出错。"""
+    data = pd.DataFrame({"year": [2024, 2025]})
+    expect_raises(
+        ValueError,
+        lambda: table(
+            "table", "CastColumn", {"column": "year", "to": "datetime"}, data=data
+        ),
+        "1970",
+        "日期字符串",
+    )
+
+
+def case_cast_column_string_datetime():
+    """正常的日期字符串仍要能转：拒绝的是数值列，不是整个 datetime 目标。"""
+    data = pd.DataFrame({"d": ["2024-01-02", "2024-03-04"]})
+    result = table("table", "CastColumn", {"column": "d", "to": "datetime"}, data=data)
+    check(str(result["d"].dtype).startswith("datetime64"), f"dtype 不对：{result['d'].dtype}")
+    check(result["d"].iloc[0] == pd.Timestamp("2024-01-02"), f"日期不对：{result['d'].iloc[0]}")
+
+
 # ---- FilterRows：十种 op ----
 
 def _filter_frame():
@@ -277,6 +298,20 @@ def case_fill_missing_mean_text_column():
         "列 s",
         "不是数值列",
     )
+
+
+def case_fill_missing_nullable_int():
+    """nullable 整型 + 非整数均值：升到 Float64 再填，不能崩也不能留 NA。"""
+    data = pd.DataFrame({"v": pd.Series([1, None, 4], dtype="Int64")})
+    result = table(
+        "table", "FillMissing", {"columns": ["v"], "strategy": "mean"}, data=data
+    )
+    check(result["v"].isna().sum() == 0, f"填充后不应有缺失：{result['v'].tolist()}")
+    check(
+        result["v"].tolist() == [1.0, 2.5, 4.0],
+        f"mean 填充不对：{result['v'].tolist()}",
+    )
+    check(str(result["v"].dtype) == "Float64", f"应升到 Float64：{result['v'].dtype}")
 
 
 def case_fill_missing_reference_type_errors():
@@ -554,6 +589,37 @@ def case_concat_tables():
     check(list(result.index) == [0, 1, 2, 3], f"ignore_index 没生效：{list(result.index)}")
 
 
+def case_concat_tables_columns_mismatch():
+    """列集合不同时不能静默外连接：多列/缺列都要报出来。"""
+    extra = expect_raises(
+        ValueError,
+        lambda: table(
+            "table",
+            "ConcatTables",
+            {},
+            first=pd.DataFrame({"a": [1]}),
+            second=pd.DataFrame({"a": [2], "b": [3]}),
+        ),
+        "列不一致",
+        "多出",
+        "b",
+    )
+    check("缺少" not in str(extra), f"只有多列时不应报缺少：{extra}")
+    expect_raises(
+        ValueError,
+        lambda: table(
+            "table",
+            "ConcatTables",
+            {},
+            first=pd.DataFrame({"a": [1], "b": [2]}),
+            second=pd.DataFrame({"a": [3]}),
+        ),
+        "列不一致",
+        "缺少",
+        "b",
+    )
+
+
 def case_sort_rows():
     data = pd.DataFrame({"x": [3, 1, 2]})
     result = table("table", "SortRows", {"by": ["x"]}, data=data)
@@ -637,6 +703,8 @@ CASES = [
     ("CastColumn 数值列 1/0 转 bool，缺失保持 NA", case_cast_column_numeric_bool),
     ("CastColumn 数值列出现其他值时报错带真实值", case_cast_column_numeric_bool_invalid),
     ("CastColumn 可空布尔保留 NA 且 dtype=boolean", case_cast_column_bool_nullable_keeps_na),
+    ("CastColumn 数值列转日期被拒绝", case_cast_column_numeric_datetime_rejected),
+    ("CastColumn 日期字符串仍可转 datetime", case_cast_column_string_datetime),
     ("FilterRows eq", case_filter_eq),
     ("FilterRows ne", case_filter_ne),
     ("FilterRows gt", case_filter_gt),
@@ -662,6 +730,7 @@ CASES = [
     ("FillMissing mode", case_fill_missing_mode),
     ("FillMissing constant", case_fill_missing_constant),
     ("FillMissing 文本列用 mean 报错并指列名", case_fill_missing_mean_text_column),
+    ("FillMissing nullable 整型用 mean 升 Float64", case_fill_missing_nullable_int),
     ("FillMissing 区分数据列与参考表列的类型错误", case_fill_missing_reference_type_errors),
     ("FillMissing 不接 reference 用当前表统计量", case_fill_missing_no_reference_uses_data),
     ("FillMissing reference mean 取参考表", case_fill_missing_reference_mean),
@@ -672,6 +741,7 @@ CASES = [
     ("FillMissing reference 是可选输入", case_fill_missing_reference_port_optional),
     ("DropMissing any / all 语义差异", case_drop_missing_any_vs_all),
     ("ConcatTables 纵向拼接", case_concat_tables),
+    ("ConcatTables 列不一致报错并列出差异", case_concat_tables_columns_mismatch),
     ("SortRows 排序", case_sort_rows),
     ("HeadRows 取前 N 行", case_head_rows),
     ("RenameColumns 改名", case_rename_columns),

@@ -167,6 +167,12 @@ class CastColumn(TableIn):
             return series.astype(str)
         if self.to == "bool":
             return _to_bool(pd, series, self.errors, self.column)
+        if pd.api.types.is_numeric_dtype(series):
+            # pd.to_datetime(2024) 会解释成 1970-01-01 的纳秒偏移，静默给出错数据
+            raise ValueError(
+                "数值列不能直接转日期：会被按 1970 年起的纳秒解释；"
+                "请先把该列转成日期字符串（例如 2024-01-01）"
+            )
         return pd.to_datetime(series, errors=self.errors)
 
 

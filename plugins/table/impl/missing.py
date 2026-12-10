@@ -97,6 +97,15 @@ class FillMissing(TableIn):
                 if modes.empty:
                     continue
                 fill = modes.iloc[0]
+            # nullable 整型存不下 2.5 这类统计量：先升到 Float64 再填，
+            # 否则 pandas 抛 "Invalid value '2.5' for dtype 'Int64'"。
+            if (
+                self.strategy in ("mean", "median")
+                and pd.api.types.is_integer_dtype(filled)
+                and not pd.isna(fill)
+                and not float(fill).is_integer()
+            ):
+                filled = filled.astype("Float64")
             result[column] = filled.fillna(fill)
         return {"table": result}
 
