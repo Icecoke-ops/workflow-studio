@@ -150,6 +150,39 @@ def case_cast_column_string_datetime():
     check(result["d"].iloc[0] == pd.Timestamp("2024-01-02"), f"日期不对：{result['d'].iloc[0]}")
 
 
+def case_cast_column_int_coerce_fraction_to_na():
+    """errors=coerce 遇到小数必须变成缺失：直接 astype("Int64") 会抛 TypeError。"""
+    data = pd.DataFrame({"v": [1.5, 2.0, "bad"]})
+    result = table(
+        "table",
+        "CastColumn",
+        {"column": "v", "to": "int", "errors": "coerce"},
+        data=data,
+    )
+    values = result["v"].tolist()
+    check(pd.isna(values[0]), f"1.5 应变成缺失：{values}")
+    check(values[1] == 2, f"整值 2.0 应保留为 2：{values}")
+    check(pd.isna(values[2]), f'"bad" 应变成缺失：{values}')
+    check(str(result["v"].dtype) == "Int64", f"dtype 应为 Int64：{result['v'].dtype}")
+
+
+def case_cast_column_int_raise_fraction():
+    """errors=raise 时小数要报中文错，并点名列、个数与原始值。"""
+    data = pd.DataFrame({"v": [1.5, 2.0]})
+    expect_raises(
+        ValueError,
+        lambda: table(
+            "table",
+            "CastColumn",
+            {"column": "v", "to": "int", "errors": "raise"},
+            data=data,
+        ),
+        "列 v",
+        "1 个值不是整数",
+        "1.5",
+    )
+
+
 # ---- FilterRows：十种 op ----
 
 def _filter_frame():
@@ -563,6 +596,71 @@ def case_fill_missing_reference_port_optional():
     )
 
 
+def case_fill_missing_reference_all_empty_mean():
+    """统计量算不出来时必须报错，不能 fillna(NaN) 静默不改。"""
+    data = pd.DataFrame({"v": [1.0, np.nan]})
+    reference = pd.DataFrame({"v": [np.nan, np.nan]})
+    exc = expect_raises(
+        ValueError,
+        lambda: table(
+            "table",
+            "FillMissing",
+            {"columns": ["v"], "strategy": "mean"},
+            data=data,
+            reference=reference,
+        ),
+        "参考表列",
+        "没有有效值",
+        "mean",
+    )
+    check("数据列" not in str(exc), f"应指出是参考表列没有有效值：{exc}")
+
+    expect_raises(
+        ValueError,
+        lambda: table(
+            "table",
+            "FillMissing",
+            {"columns": ["v"], "strategy": "median"},
+            data=pd.DataFrame({"v": [np.nan, np.nan]}),
+        ),
+        "数据列",
+        "没有有效值",
+        "median",
+    )
+
+
+def case_fill_missing_mode_no_mode():
+    """全空时没有众数，不能 continue 掉这一列。"""
+    data = pd.DataFrame({"s": [np.nan, np.nan]})
+    expect_raises(
+        ValueError,
+        lambda: table(
+            "table", "FillMissing", {"columns": ["s"], "strategy": "mode"}, data=data
+        ),
+        "数据列",
+        "众数",
+        "mode",
+    )
+
+
+def case_fill_missing_constant_type_mismatch():
+    """常量与列类型不兼容时抛中文 ValueError，带上列名、填充值和 dtype。"""
+    data = pd.DataFrame({"v": pd.Series([1, None], dtype="Int64")})
+    expect_raises(
+        ValueError,
+        lambda: table(
+            "table",
+            "FillMissing",
+            {"columns": ["v"], "strategy": "constant", "value": "空"},
+            data=data,
+        ),
+        "列 v",
+        "不兼容",
+        "Int64",
+        "空",
+    )
+
+
 # ---- DropMissing ----
 
 def case_drop_missing_any_vs_all():
@@ -654,6 +752,33 @@ def case_rename_columns_collision():
     check(list(swapped.columns) == ["b", "a"], f"互换列名应合法：{list(swapped.columns)}")
 
 
+def case_rename_columns_empty_new_name():
+    """空串 / 纯空白 / 非文本新列名都必须报错，不能把列改成空名。"""
+    data = pd.DataFrame({"a": [1], "b": [2]})
+    exc = expect_raises(
+        ValueError,
+        lambda: table("table", "RenameColumns", {"mapping": {"a": ""}}, data=data),
+        "新列名",
+        "非空字符串",
+        "'a'",
+    )
+    check("''" in str(exc), f"错误信息应指出非法的新列名：{exc}")
+    expect_raises(
+        ValueError,
+        lambda: table("table", "RenameColumns", {"mapping": {"b": "  "}}, data=data),
+        "非空字符串",
+        "'b'",
+    )
+    expect_raises(
+        ValueError,
+        lambda: table("table", "RenameColumns", {"mapping": {"a": 1}}, data=data),
+        "非空字符串",
+        "'a'",
+    )
+    noop = table("table", "RenameColumns", {"mapping": {}}, data=data)
+    check(list(noop.columns) == ["a", "b"], f"空 mapping 应是 no-op：{list(noop.columns)}")
+
+
 def case_drop_columns():
     data = pd.DataFrame({"a": [1], "b": [2]})
     result = table("table", "DropColumns", {"columns": ["b"]}, data=data)
@@ -705,6 +830,8 @@ CASES = [
     ("CastColumn 可空布尔保留 NA 且 dtype=boolean", case_cast_column_bool_nullable_keeps_na),
     ("CastColumn 数值列转日期被拒绝", case_cast_column_numeric_datetime_rejected),
     ("CastColumn 日期字符串仍可转 datetime", case_cast_column_string_datetime),
+    ("CastColumn to=int coerce 小数变缺失", case_cast_column_int_coerce_fraction_to_na),
+    ("CastColumn to=int raise 小数报错带原值", case_cast_column_int_raise_fraction),
     ("FilterRows eq", case_filter_eq),
     ("FilterRows ne", case_filter_ne),
     ("FilterRows gt", case_filter_gt),
@@ -739,6 +866,9 @@ CASES = [
     ("FillMissing 参考表缺目标列报错", case_fill_missing_reference_missing_column),
     ("FillMissing constant 不需要参考表", case_fill_missing_constant_ignores_reference),
     ("FillMissing reference 是可选输入", case_fill_missing_reference_port_optional),
+    ("FillMissing 参考列全空时 mean 报错", case_fill_missing_reference_all_empty_mean),
+    ("FillMissing 没有众数时 mode 报错", case_fill_missing_mode_no_mode),
+    ("FillMissing constant 与列类型不兼容报错", case_fill_missing_constant_type_mismatch),
     ("DropMissing any / all 语义差异", case_drop_missing_any_vs_all),
     ("ConcatTables 纵向拼接", case_concat_tables),
     ("ConcatTables 列不一致报错并列出差异", case_concat_tables_columns_mismatch),
@@ -746,6 +876,7 @@ CASES = [
     ("HeadRows 取前 N 行", case_head_rows),
     ("RenameColumns 改名", case_rename_columns),
     ("RenameColumns 改成已有列名报错且互换合法", case_rename_columns_collision),
+    ("RenameColumns 拒绝空/空白/非文本新列名", case_rename_columns_empty_new_name),
     ("DropColumns 删列", case_drop_columns),
     ("ValueCounts 值计数", case_value_counts),
     ("ValueCounts 列名与输出列名冲突报错", case_value_counts_column_conflict),

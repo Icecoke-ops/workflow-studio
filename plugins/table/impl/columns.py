@@ -90,6 +90,16 @@ class RenameColumns(TableIn):
     def invoke(self, data):
         if not isinstance(self.mapping, dict):
             raise ValueError("mapping 必须是对象（旧列名→新列名）")
+        invalid = {
+            old: new
+            for old, new in self.mapping.items()
+            if not isinstance(new, str) or not new.strip()
+        }
+        if invalid:
+            detail = "；".join(f"{old!r} → {new!r}" for old, new in invalid.items())
+            raise ValueError(
+                f"mapping 的新列名必须是非空字符串（不能是空串、纯空白或非文本）：{detail}"
+            )
         require_columns(data, list(self.mapping))
         result = data.rename(columns=self.mapping)
         duplicated = result.columns[result.columns.duplicated()].tolist()
@@ -160,7 +170,7 @@ class CastColumn(TableIn):
 
     def _convert(self, pd, series):
         if self.to == "int":
-            return pd.to_numeric(series, errors=self.errors).astype("Int64")
+            return self._to_int(pd, series)
         if self.to == "float":
             return pd.to_numeric(series, errors=self.errors).astype(float)
         if self.to == "str":
@@ -174,6 +184,24 @@ class CastColumn(TableIn):
                 "请先把该列转成日期字符串（例如 2024-01-01）"
             )
         return pd.to_datetime(series, errors=self.errors)
+
+    def _to_int(self, pd, series):
+        """整数值才保留：coerce 把小数变成缺失，raise 直接点名带原值。
+
+        不能只靠 astype("Int64")：pandas 对 1.5 这类非等值浮点一律报 TypeError，
+        即使 errors=coerce 也一样；所以先自己判定非整数，再统一转可空整型。
+        """
+        numeric = pd.to_numeric(series, errors=self.errors)
+        not_integer = (numeric.notna() & (numeric % 1 != 0)).fillna(False)
+        if not_integer.any():
+            if self.errors == "raise":
+                values = list(series[not_integer].head(5))
+                raise ValueError(
+                    f"列 {self.column} 有 {int(not_integer.sum())} 个值不是整数，"
+                    f"不能转成整数：{values}"
+                )
+            numeric = numeric.mask(not_integer)
+        return numeric.astype("Int64")
 
 
 _TRUE = {"1", "true", "yes", "y", "是"}

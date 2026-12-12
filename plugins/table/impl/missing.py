@@ -76,7 +76,13 @@ class FillMissing(TableIn):
         for column in targets:
             filled = result[column]
             if self.strategy == "constant":
-                result[column] = filled.fillna(self.value)
+                try:
+                    result[column] = filled.fillna(self.value)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"列 {column} 的填充值 {self.value!r} 与列类型 {filled.dtype} "
+                        f"不兼容，无法用 constant 填充：{exc}"
+                    ) from exc
                 continue
             stats = source[column]
             if self.strategy in ("mean", "median"):
@@ -95,8 +101,10 @@ class FillMissing(TableIn):
             else:
                 modes = stats.mode(dropna=True)
                 if modes.empty:
-                    continue
+                    raise ValueError(_no_stat_message(column, reference, "mode"))
                 fill = modes.iloc[0]
+            if self.strategy in ("mean", "median") and pd.isna(fill):
+                raise ValueError(_no_stat_message(column, reference, self.strategy))
             # nullable 整型存不下 2.5 这类统计量：先升到 Float64 再填，
             # 否则 pandas 抛 "Invalid value '2.5' for dtype 'Int64'"。
             if (
@@ -108,6 +116,14 @@ class FillMissing(TableIn):
                 filled = filled.astype("Float64")
             result[column] = filled.fillna(fill)
         return {"table": result}
+
+
+def _no_stat_message(column, reference, strategy):
+    """统计量算不出来时点名是哪一侧的列是空的，别让 fillna(NaN) 静默放过。"""
+    side = "数据列" if reference is None else "参考表列"
+    if strategy == "mode":
+        return f"{side} {column} 没有有效值，取不到众数（mode），无法填充"
+    return f"{side} {column} 没有有效值，算不出 {strategy}，无法填充"
 
 
 class DropMissing(TableIn):
