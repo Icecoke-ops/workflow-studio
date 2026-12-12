@@ -92,29 +92,22 @@ class _Graph:
         """详情接口的 ``run`` 字段（七个键）：状态、开始时间、用时、用量、超时上限。
 
         ``running`` 时 ``elapsed_ms`` 是「到现在为止」的用时（每次请求现算），资源读
-        子进程采样线程的最近一次结果；取不到就是 ``None``，不造 0、不估算。
+        子进程采样线程的最近一次结果（采不到就是这个字段存的 ``None``，不造 0、不估算）；
+        其余状态用这一轮结束时存下的用时与用量。
         ``timeout_s`` 只在 ``state=="timeout"`` 时是 ``config.RUN_TIMEOUT``（整数秒），
         其余状态一律 ``None``——超时上限这种机器可读的值不给前端去解析错误文案。
         """
-        if self.run_state == "running":
-            worker = self.run_worker
-            sample = worker.resources() if worker is not None else {}
-            return {
-                "state": "running",
-                "started_at": self.run_started_at,
-                "elapsed_ms": _elapsed_ms(self.run_started),
-                "pid": self.run_pid,
-                "cpu_ms": sample.get("cpu_ms", self.run_cpu_ms),
-                "peak_rss_mb": sample.get("peak_rss_mb", self.run_peak_rss_mb),
-                "timeout_s": self.run_timeout_s,
-            }
+        state = self.run_state
+        running = state == "running"
+        worker = self.run_worker
+        sample = worker.resources() if running and worker is not None else {}
         return {
-            "state": self.run_state,
+            "state": state,
             "started_at": self.run_started_at,
-            "elapsed_ms": self.run_elapsed_ms,
+            "elapsed_ms": _elapsed_ms(self.run_started) if running else self.run_elapsed_ms,
             "pid": self.run_pid,
-            "cpu_ms": self.run_cpu_ms,
-            "peak_rss_mb": self.run_peak_rss_mb,
+            "cpu_ms": sample.get("cpu_ms", self.run_cpu_ms),
+            "peak_rss_mb": sample.get("peak_rss_mb", self.run_peak_rss_mb),
             "timeout_s": self.run_timeout_s,
         }
 
