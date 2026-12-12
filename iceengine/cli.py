@@ -13,6 +13,7 @@ from .loader import DEFAULT_DIR
 from .preview import preview
 from .registry import Registry
 from .runner import execute
+from .serialize import node_items
 from .workflow import load_workflow, validate
 
 
@@ -66,32 +67,6 @@ def _json_failure(errors):
     return {"ok": False, "errors": list(errors), "warnings": [], "order": []}
 
 
-def _json_nodes(workflow, results, failed_id=None, message=None):
-    """已执行节点 + 失败节点；失败之后没执行的节点不出现。"""
-    nodes = []
-    for node_id in workflow.order:
-        node = workflow.nodes[node_id]
-        item = {
-            "id": node_id,
-            "component": node.entry.full_name,
-            "ms": 0.0,
-            "outputs": {},
-            "error": None,
-        }
-        if node_id in results:
-            result = results[node_id]
-            item["ms"] = round(result.ms, 2)
-            item["outputs"] = {
-                port: preview(value) for port, value in result.outputs.items()
-            }
-        elif node_id == failed_id:
-            item["error"] = message
-        else:
-            continue
-        nodes.append(item)
-    return nodes
-
-
 def _write_json_out(path, payload):
     """原子写：同目录 tmp 写完 fsync 再 replace，PATH 不会出现半截文件。"""
     target = Path(path)
@@ -131,11 +106,11 @@ def _execution_failure(execution, exc):
         "errors": [str(exc)],
         "warnings": list(execution.warnings),
         "order": list(execution.order),
-        "nodes": _json_nodes(
-            execution.workflow,
-            execution.results,
+        "nodes": node_items(
+            execution,
             getattr(exc, "node_id", None),
             str(exc),
+            preview,
         ),
     }
 
@@ -206,7 +181,7 @@ def _run_report(registry, args, cli_env, hook_path):
         "errors": [],
         "warnings": list(execution.warnings),
         "order": list(execution.order),
-        "nodes": _json_nodes(execution.workflow, execution.results),
+        "nodes": node_items(execution, None, None, preview),
     }
 
 

@@ -65,7 +65,11 @@ def _flow(name, run_id, started_at, finished_at, duration_ms):
     }
 
 
-def _nodes(execution, failed_id, message, max_rows):
+def node_items(execution, failed_id, message, convert):
+    """按拓扑序列出已执行节点与失败节点；未执行节点跳过。
+
+    ``convert`` 决定输出值怎么落地：serialize 用完整转换，CLI 用 ``preview``。
+    """
     nodes = []
     for node_id in execution.order:
         node = execution.workflow.nodes[node_id]
@@ -80,8 +84,7 @@ def _nodes(execution, failed_id, message, max_rows):
         if result is not None:
             item["ms"] = round(result.ms, 2)
             item["outputs"] = {
-                port: _value(value, max_rows)
-                for port, value in result.outputs.items()
+                port: convert(value) for port, value in result.outputs.items()
             }
         elif node_id == failed_id:
             item["error"] = message
@@ -89,6 +92,12 @@ def _nodes(execution, failed_id, message, max_rows):
             continue
         nodes.append(item)
     return nodes
+
+
+def _nodes(execution, failed_id, message, max_rows):
+    return node_items(
+        execution, failed_id, message, lambda value: _value(value, max_rows)
+    )
 
 
 def _value(value, max_rows, seen=None, depth=0):
