@@ -74,6 +74,30 @@ def case_load_csv_gbk():
     check(result["名称"].iloc[0] == "甲", f"中文内容不对：{result['名称'].tolist()}")
 
 
+def case_load_csv_empty_file():
+    """0 字节 CSV 给中文提示并带路径，别抛 pandas 的 No columns 原文。"""
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
+        path = Path(tmp) / "empty.csv"
+        path.write_bytes(b"")
+        exc = expect_raises(
+            ValueError,
+            lambda: table("dataio", "LoadCSV", {"path": str(path)}),
+            "CSV 文件为空",
+            str(path),
+        )
+    check("No columns" not in str(exc), f"应换成中文提示：{exc}")
+
+
+def case_load_csv_header_only():
+    """只有表头是合法的空表：列名要读到，不能被「空文件」包装吞掉。"""
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
+        path = Path(tmp) / "header.csv"
+        path.write_text("x,y\n", encoding="utf-8")
+        result = table("dataio", "LoadCSV", {"path": str(path)})
+    check(list(result.columns) == ["x", "y"], f"表头应保留为列名：{list(result.columns)}")
+    check(len(result) == 0, f"应读到 0 行：{len(result)}")
+
+
 # ---- LoadExcel ----
 
 def _write_workbook(path):
@@ -98,7 +122,80 @@ def case_load_excel_named_sheet():
     check(list(result.columns) == ["b"], f"指定 sheet 没生效：{list(result.columns)}")
 
 
+def case_load_excel_rejects_xls():
+    """旧版 .xls 必须在读之前就拒绝，别把 xlrd 的英文安装提示抛给用户。"""
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
+        path = Path(tmp) / "Legacy.XLS"  # 后缀大小写不敏感
+        path.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 16)
+        exc = expect_raises(
+            ValueError,
+            lambda: table("dataio", "LoadExcel", {"path": str(path)}),
+            "不支持旧版 .xls",
+            "只支持 .xlsx/.xlsm",
+            "另存为 xlsx",
+        )
+    check("xlrd" not in str(exc), f"不该把 xlrd 的依赖提示抛给用户：{exc}")
+
+
+def case_load_excel_missing_sheet_friendly():
+    """工作表名写错时给中文提示，保留表名，且不泄露宿主机路径。"""
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
+        path = Path(tmp) / "book.xlsx"
+        _write_workbook(path)
+        exc = expect_raises(
+            ValueError,
+            lambda: table("dataio", "LoadExcel", {"path": str(path), "sheet": "NoSuch"}),
+            "工作表「NoSuch」不存在",
+        )
+        check("Worksheet named" not in str(exc), f"应换成中文提示：{exc}")
+        check(tmp not in str(exc), f"错误信息不该带宿主机路径：{exc}")
+
+
 # ---- SaveCSV ----
+
+def case_save_csv_utf8_sig():
+    """utf-8-sig 写出的文件带 BOM，回读中文与列名都不乱。"""
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
+        written = Path(tmp) / "bom.csv"
+        frame = pd.DataFrame({"名称": ["甲", "乙"], "值": [1, 2]})
+        invoke(
+            get_registry(),
+            "dataio",
+            "SaveCSV",
+            {"path": str(written), "encoding": "utf-8-sig"},
+            data=frame,
+        )
+        raw = written.read_bytes()
+        text = raw.decode("utf-8-sig")
+        back = table("dataio", "LoadCSV", {"path": str(written)})
+    check(raw.startswith(b"\xef\xbb\xbf"), f"utf-8-sig 应写出 BOM：{raw[:6]!r}")
+    check(text.startswith("名称,"), f"BOM 之外应是正常 UTF-8 文本：{text!r}")
+    check(list(back.columns) == ["名称", "值"], f"回读列名不对：{list(back.columns)}")
+    check(list(back["名称"]) == ["甲", "乙"], f"回读中文不对：{back['名称'].tolist()}")
+
+
+def case_save_csv_encoding_default_utf8():
+    """默认仍是写无 BOM 的 UTF-8：新增选项不能悄悄改变既有工作流的输出。"""
+    entry = get_registry().get_component("dataio", "SaveCSV")
+    encoding = entry.config_schema["encoding"]
+    choices = {item["value"]: item["label"] for item in encoding["choices"]}
+    with tempfile.TemporaryDirectory(prefix="engine_dataio_test_") as tmp:
+        written = Path(tmp) / "plain.csv"
+        invoke(
+            get_registry(),
+            "dataio",
+            "SaveCSV",
+            {"path": str(written)},
+            data=pd.DataFrame({"x": [1]}),
+        )
+        raw = written.read_bytes()
+    check(encoding["default"] == "utf-8", f"默认编码应保持 utf-8：{encoding['default']}")
+    check(
+        choices.get("utf-8-sig") == "UTF-8（带 BOM，Excel 友好）",
+        f"utf-8-sig 的选项 label 不对：{choices.get('utf-8-sig')}",
+    )
+    check(not raw.startswith(b"\xef\xbb\xbf"), f"默认 utf-8 不该写 BOM：{raw[:6]!r}")
+
 
 def case_save_csv_empty_output():
     """SaveCSV 输出端口为空，执行器必须接受 {}；回读内容要与写入一致。"""
@@ -650,8 +747,14 @@ CASES = [
     ("LoadCSV 自定义分隔符", case_load_csv_sep),
     ("LoadCSV header=False", case_load_csv_no_header),
     ("LoadCSV GBK 编码", case_load_csv_gbk),
+    ("LoadCSV 0 字节文件报「CSV 文件为空」", case_load_csv_empty_file),
+    ("LoadCSV 只有表头的空表正常读出", case_load_csv_header_only),
     ("LoadExcel 默认读第一个 sheet", case_load_excel_default_sheet),
     ("LoadExcel 指定 sheet", case_load_excel_named_sheet),
+    ("LoadExcel 拒绝旧版 .xls 并提示另存 xlsx", case_load_excel_rejects_xls),
+    ("LoadExcel 工作表不存在时给中文提示", case_load_excel_missing_sheet_friendly),
+    ("SaveCSV utf-8-sig 写出 BOM 且中文回读正确", case_save_csv_utf8_sig),
+    ("SaveCSV 默认编码仍是 utf-8（无 BOM）", case_save_csv_encoding_default_utf8),
     ("SaveCSV 空输出被接受且回读一致", case_save_csv_empty_output),
     ("SaveCSV 父目录不存在时自建并回读一致", case_save_csv_creates_parent_dir),
     ("SaveExcel 父目录不存在时自建并回读一致", case_save_excel_creates_parent_dir),

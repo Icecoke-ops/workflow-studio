@@ -84,14 +84,18 @@ class LoadCSV(ReadTable):
     def invoke(self):
         import pandas as pd
 
-        return {
-            "table": pd.read_csv(
+        try:
+            frame = pd.read_csv(
                 self.path,
                 encoding=self.encoding,
                 sep=self.sep,
                 header=0 if self.header else None,
             )
-        }
+        except pd.errors.EmptyDataError as exc:
+            # 0 字节 / 整份没有列：pandas 原文 "No columns to parse from file" 看不懂。
+            # 只有表头没有数据的表仍能正常读出，不会走到这里。
+            raise ValueError(f"CSV 文件为空：{self.path}") from exc
+        return {"table": frame}
 
 
 class LoadJSON(ReadTable):
@@ -117,7 +121,7 @@ class LoadJSON(ReadTable):
 class LoadExcel(ReadTable):
     name = "LoadExcel"
     title = "读取 Excel"
-    desc = "读取 Excel 工作簿里的一张工作表并转成表格"
+    desc = "读取 Excel 工作簿（.xlsx/.xlsm）里的一张工作表并转成表格"
 
     @staticmethod
     def config_schema():
@@ -145,13 +149,27 @@ class LoadExcel(ReadTable):
     def invoke(self):
         import pandas as pd
 
-        return {
-            "table": pd.read_excel(
+        if Path(self.path).suffix.lower() == ".xls":
+            # 旧版 .xls 要靠 xlrd，装了也没有友好提示；直接让用户另存为 xlsx。
+            raise ValueError(
+                "不支持旧版 .xls 工作簿：只支持 .xlsx/.xlsm，"
+                "请用 Excel 另存为 xlsx 后再读取"
+            )
+        try:
+            frame = pd.read_excel(
                 self.path,
                 sheet_name=self.sheet or 0,
                 header=0 if self.header else None,
             )
-        }
+        except ValueError as exc:
+            # 工作表名写错时 pandas 只给英文 "Worksheet named 'X' not found"。
+            message = str(exc).lower()
+            if self.sheet and "not found" in message and "sheet" in message:
+                raise ValueError(
+                    f"工作表「{self.sheet}」不存在，请检查工作表名是否与工作簿一致"
+                ) from exc
+            raise
+        return {"table": frame}
 
 
 class SaveCSV(TableIn):
@@ -166,10 +184,11 @@ class SaveCSV(TableIn):
             "encoding": {
                 "type": "enum",
                 "title": "编码",
-                "desc": "Excel 打开中文不乱码通常选 GBK",
+                "desc": "Excel 直接打开要中文不乱码，选 UTF-8（带 BOM）或 GBK；供给程序读时用 UTF-8",
                 "default": "utf-8",
                 "choices": [
                     {"value": "utf-8", "label": "UTF-8"},
+                    {"value": "utf-8-sig", "label": "UTF-8（带 BOM，Excel 友好）"},
                     {"value": "gbk", "label": "GBK"},
                 ],
             },

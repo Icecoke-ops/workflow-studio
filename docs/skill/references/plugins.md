@@ -146,8 +146,8 @@ COMPONENTS = [Echo]
 |---|---|---|
 | `LoadCSV` 读取 CSV | — → `table` | `path`（必填）、`encoding`（utf-8 / gbk）、`sep`（`,`）、`header`（true） |
 | `LoadJSON` 读取 JSON | — → `table` | `path`（必填） |
-| `LoadExcel` 读取 Excel | — → `table` | `path`（必填）、`sheet`（空=第一张）、`header`（true） |
-| `SaveCSV` 保存 CSV | `data`（table）→ — | `path`（必填）、`encoding`（utf-8 / gbk）、`index`（false） |
+| `LoadExcel` 读取 Excel | — → `table` | `path`（必填，.xlsx/.xlsm；旧版 .xls 会提示另存为 xlsx）、`sheet`（空=第一张）、`header`（true） |
+| `SaveCSV` 保存 CSV | `data`（table）→ — | `path`（必填）、`encoding`（utf-8 / utf-8-sig / gbk；Excel 直接打开选 utf-8-sig 或 gbk）、`index`（false） |
 | `SaveExcel` 保存 Excel | `data`（table）→ — | `path`（必填，需 .xlsx）、`sheet`（Sheet1；文件里已有同名工作表时只替换它，其他工作表保留）、`index`（false） |
 | `ConnectOracle` 连接 Oracle | — → `db`（connection） | `host`、`service`、`user`、`password`（必填）、`port`（1521）、`timeout`（15 秒） |
 | `ConnectMySQL` 连接 MySQL | — → `db` | `host`、`database`、`user`、`password`（必填）、`port`（3306）、`charset`（utf8mb4）、`timeout`（15 秒） |
