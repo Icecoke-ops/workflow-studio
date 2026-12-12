@@ -66,6 +66,10 @@ import {
   makeDir,
   renamePath,
   deletePath,
+  request,
+  timeoutFor,
+  TIMEOUT_MS,
+  TIMEOUT_LONG_MS,
 } from '../frontend/src/api.js'
 
 let failed = 0
@@ -2689,6 +2693,149 @@ addCase('api.js 200 的 ok:false 原样 resolve 给调用方', async () => {
   const payload = { ok: false, errors: ['目录不存在或不是目录：docs'] }
   const data = await withFetchStub(async () => jsonResponse(200, payload), () => fetchTree('docs'))
   assertDeepEqual(data, payload, 'ok:false 的 200 响应应原样 resolve')
+})
+
+// ---- api.js 超时：档位、中文文案、定时器清理 -------------------------------
+
+/**
+ * 假 fetch：必须拿到 AbortSignal，信号一 abort 就 reject 当前请求。
+ * 没 signal 时立刻失败（而不是永久 pending），保证实现被拆掉时用例变红但不挂死进程。
+ */
+function abortableFetch() {
+  const calls = []
+  const stub = (url, options = {}) => {
+    calls.push({ url, options })
+    const { signal } = options
+    return new Promise((resolve, reject) => {
+      if (!signal) {
+        reject(new Error('假 fetch 要求 AbortSignal'))
+        return
+      }
+      if (signal.aborted) {
+        reject(new Error('aborted'))
+        return
+      }
+      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    })
+  }
+  return { calls, stub }
+}
+
+addCase('api.js 超时档位：run/validate/publish 320 秒，其余 30 秒', () => {
+  check(TIMEOUT_LONG_MS === 320_000, `长档位应是 320 秒：${TIMEOUT_LONG_MS}`)
+  check(TIMEOUT_MS === 30_000, `默认档位应是 30 秒：${TIMEOUT_MS}`)
+  for (const path of ['/run', '/validate', '/publish']) {
+    check(timeoutFor(path) === TIMEOUT_LONG_MS, `${path} 应走 320 秒档：${timeoutFor(path)}`)
+  }
+  // /debug/start 服务端只等端口文件 10 秒，仍用默认 30 秒
+  for (const path of ['/health', '/plugins', '/debug/start', '/debug/stop', '/project', '/file']) {
+    check(timeoutFor(path) === TIMEOUT_MS, `${path} 应走 30 秒档：${timeoutFor(path)}`)
+  }
+})
+
+addCase('api.js 超时：abort 后立刻 reject 中文文案，timeoutMs 不透传给 fetch', async () => {
+  const { calls, stub } = abortableFetch()
+  const started = Date.now()
+  let message = ''
+  try {
+    await withFetchStub(stub, () => request('/health', { timeoutMs: 10 }))
+  } catch (err) {
+    message = err.message
+  }
+  check(message === '请求超时（/health，10 毫秒）', `应是中文超时文案：${message}`)
+  check(Date.now() - started < 5000, '注入 10ms 超时后不应真的等默认 30 秒')
+  check(
+    calls[0].options.signal instanceof AbortSignal,
+    `必须把 AbortSignal 交给 fetch：${JSON.stringify(calls[0].options.signal)}`,
+  )
+  check(
+    !('timeoutMs' in calls[0].options),
+    `timeoutMs 是本地参数，不能漏给 fetch：${JSON.stringify(calls[0].options)}`,
+  )
+})
+
+addCase('api.js 超时：服务端卡在响应体时同样是超时文案', async () => {
+  // 头已到、body 永远读不出来：定时器还在跑，abort 要能把 res.text() 打断
+  const stub = (url, options = {}) => {
+    const { signal } = options
+    if (!signal) return Promise.reject(new Error('假 fetch 要求 AbortSignal'))
+    return {
+      ok: true,
+      status: 200,
+      text: () =>
+        new Promise((resolve, reject) =>
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }),
+        ),
+    }
+  }
+  let message = ''
+  try {
+    await withFetchStub(stub, () => request('/health', { timeoutMs: 10 }))
+  } catch (err) {
+    message = err.message
+  }
+  check(message === '请求超时（/health，10 毫秒）', `读 body 超时也应给超时文案：${message}`)
+})
+
+addCase('api.js 外部 signal abort：按连接失败处理，不冒充超时', async () => {
+  const { stub } = abortableFetch()
+  const controller = new AbortController()
+  const call = withFetchStub(stub, () => request('/health', { signal: controller.signal }))
+  controller.abort()
+  let message = ''
+  try {
+    await call
+  } catch (err) {
+    message = err.message
+  }
+  check(
+    message.startsWith('无法连接后端（/health）'),
+    `主动 abort 应走连接失败文案：${message}`,
+  )
+})
+
+addCase('api.js 正常响应：不会误超时，定时器在 finally 里清掉', async () => {
+  const pending = new Set()
+  const realSetTimeout = globalThis.setTimeout
+  const realClearTimeout = globalThis.clearTimeout
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const id = realSetTimeout(fn, ms, ...args)
+    pending.add(id)
+    return id
+  }
+  globalThis.clearTimeout = (id) => {
+    pending.delete(id)
+    realClearTimeout(id)
+  }
+  try {
+    const data = await withFetchStub(
+      async () => jsonResponse(200, { ok: true }),
+      () => request('/health'),
+    )
+    check(data.ok === true, `正常响应应 resolve：${JSON.stringify(data)}`)
+    check(pending.size === 0, `响应返回后不能残留定时器：${pending.size}`)
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    globalThis.clearTimeout = realClearTimeout
+  }
+})
+
+addCase('api.js 超时落地：fetch 立即 reject 仍是连接失败文案', async () => {
+  let message = ''
+  try {
+    await withFetchStub(
+      async () => {
+        throw new Error('ECONNREFUSED')
+      },
+      () => fetchHealth(),
+    )
+  } catch (err) {
+    message = err.message
+  }
+  check(
+    message === '无法连接后端（/health）：ECONNREFUSED',
+    `立即失败不能被算成超时：${message}`,
+  )
 })
 
 // ---- types.js（标准类型：显示名 / 配色 / 结果预览） -----------------------

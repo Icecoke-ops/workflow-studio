@@ -4,31 +4,73 @@ import { outputPreview, typeLabel } from './types.js'
 
 const BASE = '/api'
 
-async function request(path, options = {}) {
-  let res
-  try {
-    res = await fetch(BASE + path, {
-      headers: { 'Content-Type': 'application/json' },
-      ...options,
-    })
-  } catch (err) {
-    throw new Error(`无法连接后端（${path}）：${err.message}`)
-  }
+/** 默认超时 30 秒；引擎侧的 /run、/validate、/publish 等服务端上限 300 秒，给 320 秒。 */
+export const TIMEOUT_MS = 30_000
+export const TIMEOUT_LONG_MS = 320_000
+const SLOW_PATHS = new Set(['/validate', '/run', '/publish'])
 
-  const text = await res.text()
-  let data = null
-  if (text) {
+/** 某个接口的超时档位：慢接口给长时间，其它（含 /debug/start）一律默认 30 秒。 */
+export function timeoutFor(path) {
+  return SLOW_PATHS.has(path) ? TIMEOUT_LONG_MS : TIMEOUT_MS
+}
+
+function timeoutError(path, timeoutMs) {
+  const limit = timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)} 秒` : `${timeoutMs} 毫秒`
+  return new Error(`请求超时（${path}，${limit}）`)
+}
+
+/**
+ * 发起请求。timeoutMs 只在本地用，不透传给 fetch；调用方传了 signal 时与超时信号合并，
+ * 谁先 abort 听谁的——超时给中文超时文案，其它 abort 仍按连接失败处理。
+ */
+export async function request(
+  path,
+  { timeoutMs = timeoutFor(path), signal: outerSignal, ...options } = {},
+) {
+  const controller = new AbortController()
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+  const forwardAbort = () => controller.abort()
+  if (outerSignal?.aborted) controller.abort()
+  else outerSignal?.addEventListener('abort', forwardAbort, { once: true })
+
+  try {
+    let res
     try {
-      data = JSON.parse(text)
-    } catch {
-      throw new Error(`后端返回的不是 JSON（HTTP ${res.status}）：${text.slice(0, 200)}`)
+      res = await fetch(BASE + path, {
+        headers: { 'Content-Type': 'application/json' },
+        ...options,
+        signal: controller.signal,
+      })
+    } catch (err) {
+      if (timedOut) throw timeoutError(path, timeoutMs)
+      throw new Error(`无法连接后端（${path}）：${err.message}`)
     }
+
+    const text = await res.text().catch((err) => {
+      if (timedOut) throw timeoutError(path, timeoutMs)
+      throw err
+    })
+    let data = null
+    if (text) {
+      try {
+        data = JSON.parse(text)
+      } catch {
+        throw new Error(`后端返回的不是 JSON（HTTP ${res.status}）：${text.slice(0, 200)}`)
+      }
+    }
+    if (!res.ok) {
+      const detail = data && Array.isArray(data.errors) ? data.errors.join('；') : ''
+      throw new Error(detail || `HTTP ${res.status}`)
+    }
+    return data ?? {}
+  } finally {
+    clearTimeout(timer)
+    outerSignal?.removeEventListener('abort', forwardAbort)
   }
-  if (!res.ok) {
-    const detail = data && Array.isArray(data.errors) ? data.errors.join('；') : ''
-    throw new Error(detail || `HTTP ${res.status}`)
-  }
-  return data ?? {}
 }
 
 /** 业务失败载荷（200 + ok:false）里的 errors 拼成人话；没有可用 errors 时用 fallback。 */
