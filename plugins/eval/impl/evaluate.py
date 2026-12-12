@@ -5,6 +5,17 @@ from iceengine.public import Component, check_array
 _ALLOWED = ("mse", "rmse", "mae", "r2", "mape")
 
 
+def _require_finite(name, column):
+    """指标计算前挡掉 NaN/inf：sklearn 遇到它们只会返回 NaN 指标或打警告。"""
+    import numpy as np
+
+    bad = int((~np.isfinite(column)).sum())
+    if bad:
+        raise ValueError(
+            f"{name} 含 {bad} 个非有限值（NaN/inf）；请先清洗或剔除这些行再评估"
+        )
+
+
 class EvaluateRegression(Component):
     name = "EvaluateRegression"
     title = "回归评估"
@@ -63,6 +74,14 @@ class EvaluateRegression(Component):
             )
         true = y_true[:, 0]
         pred = y_pred[:, 0]
+        _require_finite("y_true", true)
+        _require_finite("y_pred", pred)
+        if "r2" in self.metrics and true.shape[0] < 2:
+            # 只有 1 个样本时 sklearn 的 r2 无定义，返回 NaN 并打警告，不能当成功结果。
+            raise ValueError(
+                f"r2 至少需要 2 个样本，当前 {true.shape[0]} 个；"
+                "请补充样本，或从 metrics 里去掉 r2"
+            )
         values = {metric: self._compute(metric, true, pred) for metric in self.metrics}
 
         import pandas as pd
