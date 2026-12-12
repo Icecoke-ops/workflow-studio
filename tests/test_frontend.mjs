@@ -51,7 +51,7 @@ import {
   versionFromSave,
 } from '../frontend/src/fileWatch.js'
 import { sameTreeChildren } from '../frontend/src/treeDiff.js'
-import { canPublishFlow, publishOutcome } from '../frontend/src/publish.js'
+import { publishOutcome, publishState } from '../frontend/src/publish.js'
 import { outputPreview, typeColorMap, typeLabel } from '../frontend/src/types.js'
 import {
   fetchHealth,
@@ -68,6 +68,7 @@ import {
   deletePath,
   request,
   timeoutFor,
+  ensureOk,
   TIMEOUT_MS,
   TIMEOUT_LONG_MS,
 } from '../frontend/src/api.js'
@@ -2695,6 +2696,31 @@ addCase('api.js 200 的 ok:false 原样 resolve 给调用方', async () => {
   assertDeepEqual(data, payload, 'ok:false 的 200 响应应原样 resolve')
 })
 
+addCase('ensureOk：成功载荷原样返回', () => {
+  const data = { ok: true, uuid: 'AbCdEf' }
+  check(ensureOk(data) === data, '成功时应返回同一个对象')
+  const legacy = { uuid: 'no-ok-field' }
+  check(ensureOk(legacy) === legacy, '没有 ok 字段的载荷不应被拦')
+})
+
+addCase('ensureOk：ok:false 抛错，errors 拼成一条，缺 errors 用 fallback', () => {
+  let message = ''
+  try {
+    ensureOk({ ok: false, errors: ['平台不可达', '图文件不存在：a.flow'] })
+  } catch (err) {
+    message = err.message
+  }
+  check(message === '平台不可达；图文件不存在：a.flow', `抛错文案不对：${message}`)
+
+  let custom = ''
+  try {
+    ensureOk({ ok: false, errors: [] }, '操作失败')
+  } catch (err) {
+    custom = err.message
+  }
+  check(custom === '操作失败', `没有 errors 时应使用 fallback：${custom}`)
+})
+
 // ---- api.js 超时：档位、中文文案、定时器清理 -------------------------------
 
 /**
@@ -3014,25 +3040,69 @@ addCase('publishOutcome 失败：errors 拼成一条，缺 errors 用兜底', ()
   check(publishOutcome(undefined).text === '发布失败', '缺载荷时用兜底文案')
 })
 
-addCase('canPublishFlow：没有图 / 非流程图 / 有未保存改动都不能发', () => {
-  check(canPublishFlow({ kind: 'flow' }), '已保存的流程图应可发布')
-  check(!canPublishFlow(null), '没有当前文档不能发布')
-  check(!canPublishFlow({ kind: 'text' }), '非流程图不能发布')
-  check(!canPublishFlow({ kind: 'flow' }, { dirty: true }), '有未保存改动不能发布')
-  check(!canPublishFlow({ kind: 'flow' }, { saving: true }), '保存中不能发布')
-  check(!canPublishFlow({ kind: 'flow' }, { publishing: true }), '发布中不能重复发')
+addCase('publishState：没有图 / 非流程图 / 有未保存改动都不能发', () => {
+  check(publishState({ kind: 'flow' }).ok, '已保存的流程图应可发布')
+  check(!publishState(null).ok, '没有当前文档不能发布')
+  check(!publishState({ kind: 'text' }).ok, '非流程图不能发布')
+  check(!publishState({ kind: 'flow' }, { dirty: true }).ok, '有未保存改动不能发布')
+  check(!publishState({ kind: 'flow' }, { saving: true }).ok, '保存中不能发布')
+  check(!publishState({ kind: 'flow' }, { publishing: true }).ok, '发布中不能重复发')
 })
 
-addCase('canPublishFlow：磁盘被外部改动或删除时不能发', () => {
+addCase('publishState：磁盘被外部改动或删除时不能发', () => {
   const doc = { kind: 'flow' }
-  check(canPublishFlow(doc, { diskChanged: true }) === false, '磁盘被外部改动不能发布')
-  check(canPublishFlow(doc, { diskMissing: true }) === false, '磁盘文件已被删除不能发布')
+  check(publishState(doc, { diskChanged: true }).ok === false, '磁盘被外部改动不能发布')
+  check(publishState(doc, { diskMissing: true }).ok === false, '磁盘文件已被删除不能发布')
   check(
-    canPublishFlow(doc, { diskChanged: true, diskMissing: true }) === false,
+    publishState(doc, { diskChanged: true, diskMissing: true }).ok === false,
     '两个磁盘标记同时存在也不能发布',
   )
-  check(canPublishFlow(doc, { diskChanged: false, diskMissing: false }) === true, '没有磁盘问题时照常可发')
-  check(canPublishFlow(doc, { dirty: false, saving: false, publishing: false }) === true, '显式 false 不误伤')
+  check(publishState(doc, { diskChanged: false, diskMissing: false }).ok === true, '没有磁盘问题时照常可发')
+  check(
+    publishState(doc, { dirty: false, saving: false, publishing: false }).ok === true,
+    '显式 false 不误伤',
+  )
+})
+
+addCase('publishState：提示按「无图 → dirty → 磁盘删除 → 磁盘改动 → 可发」取第一条', () => {
+  const doc = { kind: 'flow' }
+  check(publishState(null).hint === '先打开一个流程图再发布', '没有文档时应提示打开流程图')
+  check(
+    publishState({ kind: 'text' }).hint === '先打开一个流程图再发布',
+    '非流程图也应提示打开流程图',
+  )
+  check(
+    publishState(doc, { dirty: true }).hint === '当前图有未保存的改动，先保存再发布',
+    '未保存改动应最先提示',
+  )
+  check(
+    publishState(doc, { dirty: true, diskMissing: true, diskChanged: true }).hint ===
+      '当前图有未保存的改动，先保存再发布',
+    'dirty 应优先于磁盘标记',
+  )
+  check(
+    publishState(doc, { diskMissing: true }).hint === '磁盘上的文件已被删除，先保存重建再发布',
+    '文件被删除时应提示重建',
+  )
+  check(
+    publishState(doc, { diskMissing: true, diskChanged: true }).hint ===
+      '磁盘上的文件已被删除，先保存重建再发布',
+    '删除应优先于外部修改',
+  )
+  check(
+    publishState(doc, { diskChanged: true }).hint ===
+      '磁盘上的文件已被外部修改，先重新加载或保存覆盖再发布',
+    '外部修改应提示重新加载或覆盖',
+  )
+  check(publishState(doc).hint === '把当前图和插件发布到运行平台', '可发布时给正常提示')
+  check(
+    publishState(doc, { saving: true }).hint === '把当前图和插件发布到运行平台',
+    '保存中只影响 ok，不改提示',
+  )
+  check(
+    publishState(doc, { publishing: true }).hint === '把当前图和插件发布到运行平台',
+    '发布中只影响 ok，不改提示',
+  )
 })
 
 addCase('configDrafts 汇总多个节点的非法 JSON 草稿', () => {
@@ -3094,11 +3164,24 @@ addCase('App.vue 接入发布：按钮、加载态、禁用条件与提示条', 
   const button = source.slice(source.lastIndexOf('<el-button', at), source.indexOf('</el-button>', at))
   check(button.includes('发布'), `按钮文案不是「发布」：${button}`)
   check(button.includes(':loading="publishing"'), '请求中应显示加载态')
-  check(button.includes(':disabled="!canPublish"'), '不满足条件时应禁用')
-  check(source.includes('const canPublish = computed(() =>'), 'canPublish 应走 publish.js 的纯函数')
+  check(button.includes(':disabled="!publishGate.ok"'), '不满足条件时应禁用')
+  check(button.includes(':title="publishGate.hint"'), '提示应取自同一份发布闸门')
+  check(source.includes('const publishGate = computed(() =>'), '发布闸门应走 publish.js 的纯函数')
   check(source.includes('publishFlow(doc.path)'), '应把当前图的相对路径发给 /api/publish')
   check(source.includes('{{ publishInfo.text }}'), '发布结果应渲染到提示条')
   check(source.includes('@click="publishInfo = null"'), '提示条应能关掉')
+})
+
+addCase('App.vue 的 addNode：非流程图先提示，图编辑器不再收 isFlowOpen', () => {
+  const source = readFileSync(new URL('../frontend/src/App.vue', import.meta.url), 'utf8')
+  check(source.includes('addNode: addGraphNode'), '应把图编辑器的 addNode 解构成别名')
+  check(
+    source.includes("if (activeDoc.value?.kind !== 'flow')") &&
+      source.includes("ElMessage.warning('先打开一个流程图文件')"),
+    '非流程图时应提示并拦住加节点',
+  )
+  check(!source.includes('isFlowOpen'), 'App 不应再向图编辑器注入 isFlowOpen')
+  check(!source.includes('docsApi'), '不应再维护晚绑定的 docsApi')
 })
 
 // ---------------------------------------------------------------------------

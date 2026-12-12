@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ContextMenu from './ContextMenu.vue'
-import { deletePath, fetchTree, makeDir, payloadErrors, renamePath, writeFile } from '../api'
+import { deletePath, ensureOk, fetchTree, makeDir, renamePath, writeFile } from '../api'
 import { joinPath, newFlowText, normalizePath, parentPath, titleFromPath } from '../documents'
 import { sameTreeChildren } from '../treeDiff'
 
@@ -40,8 +40,7 @@ async function loadNode(node, resolve) {
     return
   }
   try {
-    const data = await fetchTree(node.data?.path ?? '')
-    if (data.ok === false) throw new Error(payloadErrors(data, '操作失败'))
+    const data = ensureOk(await fetchTree(node.data?.path ?? ''), '操作失败')
     resolve(sortEntries(data.entries || []))
   } catch (err) {
     if (!quietLoads.has(node)) ElMessage.error(`读取目录失败：${err.message}`)
@@ -198,8 +197,7 @@ async function promptName(title, value) {
 
 /** 目标目录下有没有同名条目：新建前先查一次，别让 /api/file 静默覆盖没展开的旧文件。 */
 async function nameTaken(dirPath, name) {
-  const data = await fetchTree(dirPath)
-  if (data.ok === false) throw new Error(payloadErrors(data, '操作失败'))
+  const data = ensureOk(await fetchTree(dirPath), '操作失败')
   const lower = name.toLowerCase()
   return (data.entries || []).some((entry) => entry.name.toLowerCase() === lower)
 }
@@ -219,8 +217,7 @@ async function createFlow(dir, node) {
       ElMessage.error(`已存在同名文件：${name}`)
       return
     }
-    const data = await writeFile(path, newFlowText(titleFromPath(path)))
-    if (data.ok === false) throw new Error(payloadErrors(data, '操作失败'))
+    ensureOk(await writeFile(path, newFlowText(titleFromPath(path))), '操作失败')
     refreshNode(node)
     emit('open', path)
   } catch (err) {
@@ -241,8 +238,7 @@ async function createFolder(dir, node) {
       ElMessage.error(`已存在同名文件夹：${name}`)
       return
     }
-    const data = await makeDir(joinPath(dir.path, name))
-    if (data.ok === false) throw new Error(payloadErrors(data, '操作失败'))
+    ensureOk(await makeDir(joinPath(dir.path, name)), '操作失败')
     refreshNode(node)
   } catch (err) {
     ElMessage.error(`新建文件夹失败：${err.message}`)
@@ -258,8 +254,7 @@ async function renameEntry(entry, node) {
   }
   if (!name || name === entry.name) return
   try {
-    const data = await renamePath(entry.path, name)
-    if (data.ok === false) throw new Error(payloadErrors(data, '操作失败'))
+    const data = ensureOk(await renamePath(entry.path, name), '操作失败')
     const to = normalizePath(data.path || joinPath(parentPath(entry.path), name))
     refreshNode(node.parent)
     emit('renamed', { from: entry.path, to })
@@ -279,8 +274,7 @@ async function removeEntry(entry, node) {
     return
   }
   try {
-    const data = await deletePath(entry.path)
-    if (data.ok === false) throw new Error(payloadErrors(data, '操作失败'))
+    ensureOk(await deletePath(entry.path), '操作失败')
     refreshNode(node.parent)
     emit('deleted', entry.path)
   } catch (err) {

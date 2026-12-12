@@ -79,6 +79,17 @@ export function payloadErrors(data, fallback = '接口返回失败') {
   return errors.join('；') || fallback
 }
 
+/** 业务失败（200 + ok:false）统一在这里抛错；成功原样返回 data。 */
+export function ensureOk(data, fallback = '接口返回失败') {
+  if (data?.ok === false) throw new Error(payloadErrors(data, fallback))
+  return data
+}
+
+/** POST JSON：所有写接口共用；超时档位仍由 request 按路径决定（慢接口 320 秒）。 */
+function post(path, body) {
+  return request(path, { method: 'POST', body: JSON.stringify(body) })
+}
+
 /** 运行资源用量的一行文案：CPU 换成秒（1 位小数）、内存取整；没有数据返回空串，调用方据此不渲染。 */
 export function runResourcesText(resources) {
   if (!resources) return ''
@@ -150,17 +161,11 @@ export async function fetchPlugins() {
 }
 
 export async function validateWorkflow(workflow) {
-  return request('/validate', {
-    method: 'POST',
-    body: JSON.stringify({ workflow }),
-  })
+  return post('/validate', { workflow })
 }
 
 export async function runWorkflow(workflow) {
-  const data = await request('/run', {
-    method: 'POST',
-    body: JSON.stringify({ workflow }),
-  })
+  const data = await post('/run', { workflow })
   const nodes = data.nodes.map((node) => ({
     ...node,
     failed: node.error !== null,
@@ -175,18 +180,12 @@ export async function runWorkflow(workflow) {
 
 /** 起一个调试子进程；返回 {ok, session, port, token}。契约见 §6.1。 */
 export async function startDebugSession(workflow) {
-  return request('/debug/start', {
-    method: 'POST',
-    body: JSON.stringify({ workflow }),
-  })
+  return post('/debug/start', { workflow })
 }
 
 /** 关掉调试会话（Studio 负责退子进程）。 */
 export async function stopDebugSession(session) {
-  return request('/debug/stop', {
-    method: 'POST',
-    body: JSON.stringify({ session }),
-  })
+  return post('/debug/stop', { session })
 }
 
 /** 当前项目：{ok, root, name, launcher, plugins, skipped}。 */
@@ -196,10 +195,7 @@ export async function fetchProject() {
 
 /** 把项目内的图发布到运行平台：{ok, errors, uuid, status}。flow 是项目内相对路径。 */
 export async function publishFlow(flow) {
-  return request('/publish', {
-    method: 'POST',
-    body: JSON.stringify({ flow }),
-  })
+  return post('/publish', { flow })
 }
 
 /** 列项目内一层目录；path 是项目内相对路径，'' 表示项目根。 */
@@ -219,29 +215,17 @@ export async function statFile(path) {
 
 /** 新建或覆盖文本文件。 */
 export async function writeFile(path, text) {
-  return request('/file', {
-    method: 'POST',
-    body: JSON.stringify({ path, text }),
-  })
+  return post('/file', { path, text })
 }
 
 export async function makeDir(path) {
-  return request('/mkdir', {
-    method: 'POST',
-    body: JSON.stringify({ path }),
-  })
+  return post('/mkdir', { path })
 }
 
 export async function renamePath(path, newName) {
-  return request('/rename', {
-    method: 'POST',
-    body: JSON.stringify({ path, new_name: newName }),
-  })
+  return post('/rename', { path, new_name: newName })
 }
 
 export async function deletePath(path) {
-  return request('/delete', {
-    method: 'POST',
-    body: JSON.stringify({ path }),
-  })
+  return post('/delete', { path })
 }

@@ -36,7 +36,7 @@ import { envToRows } from '../workflow.js'
  * 图模型：真实节点/边/组 + 投影到画布的三件套，以及节点构造、子图接线、
  * 右键菜单、复制粘贴和工作流 JSON。调试装饰由外部通过 setComponentDecorator 注入。
  */
-export function useGraphEditor({ plugins, typeDescs, typeColors, graphRef, isFlowOpen = () => true }) {
+export function useGraphEditor({ plugins, typeDescs, typeColors, graphRef }) {
   const nodes = ref([])
   const edges = ref([])
   const canvasEdges = ref([])
@@ -82,10 +82,6 @@ export function useGraphEditor({ plugins, typeDescs, typeColors, graphRef, isFlo
   }
 
   function addNode({ plugin, component, position }) {
-    if (!isFlowOpen()) {
-      ElMessage.warning('先打开一个流程图文件')
-      return
-    }
     const entry = componentIndex.value.get(`${plugin}.${component}`)
     if (!entry) {
       ElMessage.error(`组件不存在：${plugin}.${component}`)

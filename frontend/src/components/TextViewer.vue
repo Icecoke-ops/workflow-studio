@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { fetchFile, payloadErrors } from '../api'
+import { ensureOk, fetchFile } from '../api'
 import { useFileSync } from '../fileWatch'
 import FileSyncBar from './FileSyncBar.vue'
 
@@ -34,9 +34,8 @@ async function load() {
   const target = props.path
   const mine = ++loadSeq
   try {
-    const data = await fetchFile(target)
+    const data = ensureOk(await fetchFile(target))
     if (mine !== loadSeq || props.path !== target) return false
-    if (data.ok === false) throw new Error(payloadErrors(data))
     file.value = data
     error.value = ''
     return true

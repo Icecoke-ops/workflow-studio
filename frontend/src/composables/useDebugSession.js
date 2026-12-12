@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { payloadErrors, startDebugSession, stopDebugSession } from '../api.js'
+import { ensureOk, payloadErrors, startDebugSession, stopDebugSession } from '../api.js'
 import { DebugClient } from '../debug/client.js'
 import { EMPTY_VIEW, appendLog, applyState, isBusy } from '../debug/model.js'
 
@@ -96,8 +96,10 @@ export function useDebugSession({
     try {
       started = await startDebugSession(buildWorkflow())
       // Studio 启动失败是 200 + ok:false，errors 里带原因和子进程 stderr 尾部，原样透给用户
-      if (started?.ok === false || !started?.session || !started?.port || !started?.token) {
-        throw new Error(payloadErrors(started, '调试服务返回的会话信息不完整'))
+      const incomplete = '调试服务返回的会话信息不完整'
+      ensureOk(started, incomplete)
+      if (!started?.session || !started?.port || !started?.token) {
+        throw new Error(payloadErrors(started, incomplete))
       }
       const client = new DebugClient({
         port: started.port,

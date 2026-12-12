@@ -13,7 +13,7 @@ import ProjectPanel from './components/ProjectPanel.vue'
 import TextViewer from './components/TextViewer.vue'
 import BottomDock from './components/BottomDock.vue'
 import { fetchHealth, fetchPlugins, publishFlow, runWorkflow, validateWorkflow } from './api'
-import { canPublishFlow, publishOutcome } from './publish'
+import { publishOutcome, publishState } from './publish'
 import { typeColorMap } from './types'
 import { useDebugSession } from './composables/useDebugSession.js'
 import { useGraphEditor } from './composables/useGraphEditor.js'
@@ -29,14 +29,11 @@ const graphRef = ref(null)
 
 const { layout, saveLayout, togglePanel, startResize } = usePanelLayout()
 
-let docsApi = null
-
 const graph = useGraphEditor({
   plugins,
   typeDescs,
   typeColors,
   graphRef,
-  isFlowOpen: () => docsApi?.activeDoc.value?.kind === 'flow',
 })
 const {
   nodes,
@@ -44,7 +41,7 @@ const {
   contextMenu,
   workflowEnv,
   nodeTypes,
-  addNode,
+  addNode: addGraphNode,
   onConnect,
   onEdgesRemoved,
   onSelectionChange,
@@ -119,7 +116,6 @@ const projectApi = useProjectDocs({
   stopDebug,
   onApplied,
 })
-docsApi = projectApi
 
 const {
   project,
@@ -141,8 +137,8 @@ const {
 } = projectApi
 
 // 发布打包的是磁盘上的文件：有未保存改动、磁盘被外部改动/删除、正在保存或正在发布时都不让点
-const canPublish = computed(() =>
-  canPublishFlow(activeDoc.value, {
+const publishGate = computed(() =>
+  publishState(activeDoc.value, {
     dirty: dirty.value,
     saving: saving.value,
     publishing: publishing.value,
@@ -151,14 +147,14 @@ const canPublish = computed(() =>
   }),
 )
 
-const publishHint = computed(() => {
-  const doc = activeDoc.value
-  if (!doc || doc.kind !== 'flow') return '先打开一个流程图再发布'
-  if (dirty.value) return '当前图有未保存的改动，先保存再发布'
-  if (diskMissing.value) return '磁盘上的文件已被删除，先保存重建再发布'
-  if (diskChanged.value) return '磁盘上的文件已被外部修改，先重新加载或保存覆盖再发布'
-  return '把当前图和插件发布到运行平台'
-})
+// 组件库拖拽/双击加节点：只有流程图文档才往画布上放
+function addNode(entry) {
+  if (activeDoc.value?.kind !== 'flow') {
+    ElMessage.warning('先打开一个流程图文件')
+    return
+  }
+  addGraphNode(entry)
+}
 
 function onBeforeUnload(event) {
   if (!dirty.value) return
@@ -218,7 +214,7 @@ async function doRun() {
 
 async function doPublish() {
   const doc = activeDoc.value
-  if (!doc || !canPublish.value) return
+  if (!doc || !publishGate.value.ok) return
   publishing.value = true
   publishInfo.value = null
   try {
@@ -334,8 +330,8 @@ onBeforeUnmount(() => {
       <el-button
         size="small"
         :loading="publishing"
-        :disabled="!canPublish"
-        :title="publishHint"
+        :disabled="!publishGate.ok"
+        :title="publishGate.hint"
         @click="doPublish"
       >
         发布

@@ -381,7 +381,8 @@ export function canGroup(groups, selectedIds) {
   return units.length >= 2 && commonParent(groups, units) !== undefined
 }
 
-export function nextGroupId(groups, nodes = []) {  const used = new Set([
+export function nextGroupId(groups, nodes = []) {
+  const used = new Set([
     ...groups.map((group) => group.id),
     ...nodes.map((node) => node.id),
   ])

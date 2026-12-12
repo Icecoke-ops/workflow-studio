@@ -1,7 +1,7 @@
 import { computed, nextTick, provide, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
-import { fetchFile, fetchProject, payloadErrors, writeFile } from '../api.js'
+import { ensureOk, fetchFile, fetchProject, writeFile } from '../api.js'
 import { draftIssues, draftIssueText } from '../configDrafts.js'
 import { isFlowPath, normalizePath, titleFromPath } from '../documents.js'
 import { useFileSync, versionFromSave } from '../fileWatch.js'
@@ -120,7 +120,7 @@ export function useProjectDocs({
     try {
       file = await fetchFile(path)
       if (!stillCurrent()) return false
-      if (file.ok === false) throw new Error(payloadErrors(file))
+      ensureOk(file)
       if (file.kind !== 'text') {
         throw new Error(file.kind === 'too_large' ? '文件太大，无法打开。' : '不是文本文件。')
       }
@@ -237,8 +237,7 @@ export function useProjectDocs({
       // 签名和正文取同一份快照：await 期间用户再拖节点/改配置，那些改动没写进文件，不能标成已保存
       const workflow = buildWorkflow()
       const signature = JSON.stringify(workflow)
-      const data = await writeFile(doc.path, `${JSON.stringify(workflow, null, 2)}\n`)
-      if (data.ok === false) throw new Error(payloadErrors(data))
+      const data = ensureOk(await writeFile(doc.path, `${JSON.stringify(workflow, null, 2)}\n`))
       doc.savedSignature = signature
       // 保存期间可能已经切走文档：版本基线只回填给还在前台的那一份，别记到别人头上
       if (activeDoc.value === doc) markDiskSynced(versionFromSave(data))
